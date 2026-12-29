@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.venv/
+.env
+.env.*
+*.jsonl
+.agy-task-restore-v1
+hooks.json
+*.before.json
+*.previous
