@@ -1,18 +1,20 @@
 # agy Intent Keeper
 
-[English](README.md) · [快速安装](#快速安装) · [如何验证](#如何验证) · [实测记录](VERIFICATION.md) · [下载 v0.2](https://github.com/bjlfzs/agy-intent-keeper/releases/latest) · [MIT](LICENSE)
+[English](README.md) · [快速安装](#快速安装) · [如何验证](#如何验证) · [实测记录](VERIFICATION.md) · [正式版及说明](https://github.com/bjlfzs/agy-intent-keeper/releases/latest) · [MIT](LICENSE)
 
-**让 Gemini Neon 在长任务压缩前写好交接，压缩后按你最后确认的要求继续。** 支持 macOS 上的 Antigravity 桌面端和交互式 `agy` CLI。
+**给 Gemini Neon 的结构化上下文管理工具。** 在上下文用到约 80% 时，Intent Keeper 让 Neon 写下目标、当前约束和进度。压缩后，再把这份交接和选出的用户原话一起交还给 Neon，减少长任务中的需求遗漏。支持 macOS 上的 Antigravity 桌面端和交互式 `agy` CLI。
 
-> 第一轮　把 CLI 和 Web 都迁到 API v2，迁完删掉 v1 客户端。<br>
-> 后来　只迁 CLI，Web 暂停，保留 v1 客户端。<br>
+> 第一轮　把 CLI 和 Web 都迁到新版 API，迁完删掉旧客户端。<br>
+> 后来　只迁 CLI，Web 暂停，保留旧客户端。<br>
 > 又过了几十轮　恢复 Web 的兼容性测试，迁移仍然暂停。发布要等我确认。
 
-这时只找回第一条任务可能导致误删 v1。只记得最后一句，也可能把「恢复测试」理解成「恢复迁移」。Intent Keeper 让 Neon 同时看到交接时的有效要求和用户修改过的原话。
+这时只找回第一条任务可能导致误删旧客户端。只记得最后一句，也可能把「恢复测试」理解成「恢复迁移」。Intent Keeper 让 Neon 同时看到交接时的有效要求和用户修改过的原话。
 
-**v0.2 的处理顺序**　达到阈值 → Neon 总结 → 校验、写盘、回读 → 会话空闲后执行原生 `/compact` → 确认 `CHECKPOINT` → 回填并按需续做。保存失败时，Intent Keeper 不会提交压缩命令。
+**一次自动交接**　达到阈值 → Neon 总结 → 校验、写盘、回读 → 会话空闲后执行原生 `/compact` → 确认 `CHECKPOINT` → 回填并按需续做。保存失败时，Intent Keeper 不会提交压缩命令。
 
 ## 快速安装
+
+本文对应 `main`。如果你下载了 [v0.2 安装包](https://github.com/bjlfzs/agy-intent-keeper/releases/tag/v0.2)，请使用[随包说明](https://github.com/bjlfzs/agy-intent-keeper/blob/v0.2/README.zh-CN.md)。下方的统一命名和共用模块在 `main` 上提供。
 
 需要 macOS、可用的 `/usr/bin/python3`（3.9 或更高）和已经能运行 Neon 的 Antigravity。只用 Python 标准库，无需另外安装 Antimetro。
 
@@ -33,11 +35,13 @@ cd agy-intent-keeper
 | `cli` | 交互式 agy | 先满足下方 CLI 条件。新开 zsh，照常输入 `agy`。 |
 | `both` | 两端 | 分别检查桌面后台组件和 CLI 状态栏。 |
 
-已有仓库可以先运行 `git pull --ff-only`，再运行选定的 `enable` 命令。更新前请等当前任务结束，更新后重启对应客户端。已有的同名原话恢复 Hook 会复用，不会重复注册。请关闭其他自动压缩器，避免两边同时触发。
+**从 v0.2 升级**　等当前任务结束后，在已有仓库运行 `git pull --ff-only`，或按上面的方式重新克隆。重复执行所需的 `enable` 命令。两端都在用时选 `both`，然后重启桌面端、新开 zsh 并运行 `status`。请关闭其他自动压缩器，避免重复触发。
+
+安装器会就地替换未改动的旧 zsh 片段，把 CLI 注册名迁移到 `agy-intent-keeper-cli`，并复用原话恢复 Hook 和桌面组件 ID。手动编辑过的启动片段会让升级停止。原脚本和旧会话文件保留在本机。新版只在当前会话没有新交接文件时读取兼容的旧记录，并与原日志核对。
 
 ### 桌面端
 
-`status` 应显示 `Recovery registered: True`，以及桌面行的 `registered`、`source matches`、`managed sidecar`、`enabled`、`heartbeat` 都为 `True`。后台组件由 App 管理，在 **Automations → Neon 任务交接** 中可见。如果心跳一直为 `False`，请确认 App 已启动、组件已启用，再完整退出并重开 App。无需单独运行 `worker.py`。
+`status` 应显示 `Recovery registered: True`，以及桌面行的 `registered`、`source matches`、`managed sidecar`、`enabled`、`heartbeat` 都为 `True`。后台组件由 App 管理，在 **Automations → Intent Keeper · Neon 任务交接** 中可见。如果心跳一直为 `False`，请确认 App 已启动、组件已启用，再完整退出并重开 App。无需单独运行 `worker.py`。
 
 ### CLI
 
@@ -66,10 +70,12 @@ CLI 入口通过独立伪终端转发输入，只向自己启动的 agy 提交�
 
 | 记录 | 示例 |
 | --- | --- |
-| 目标与验收条件 | CLI 迁入 v2，兼容性测试通过 |
-| 生效的约束与撤销项 | Web 迁移仍暂停，v1 保留，只恢复测试 |
-| 已验证进度、未完成项和等待条件 | CLI 已迁移，Web 兼容性测试待跑，发布等确认 |
-| 同一会话的原始依据 | 首条实质请求、近期输入、优先选出的修订和最新任务清单 |
+| `Goal` 目标与验收条件 | CLI 迁入新版 API，兼容性测试通过 |
+| `Constraints` 生效的约束与撤销项 | Web 迁移仍暂停，保留旧客户端，只恢复测试 |
+| `Progress` 已验证进度、未完成项和等待条件 | CLI 已迁移，Web 兼容性测试待跑，发布等确认 |
+| 同一会话的原话摘录（单独回填） | 首条实质请求、近期输入、优先选出的修订和最新任务清单 |
+
+两端通过 [agy_intent_keeper.py](agy_intent_keeper.py) 共用三字段交接格式、阈值判断、日志校验、保存和恢复逻辑。CLI 负责判断终端是否能安全输入，桌面端负责通过空闲检查后提交命令。两端即使会话 ID 相同，也各自从独立目录读取交接。
 
 主动交接检查最近一次模型调用的输入与缓存命中 token 之和。默认阈值为 **409,600**，按 512,000 的 80% 计算。CLI 还会参考新鲜的状态栏读数，任一条件先满足即可。界面估算、模型输入量和实际原生上限可能不同。检查发生在模型调用边界，大段输出可能越过阈值。
 
@@ -78,18 +84,18 @@ CLI 入口通过独立伪终端转发输入，只向自己启动的 agy 提交�
 ## 如何验证
 
 1. 从仓库根目录运行 `/usr/bin/python3 -B -m unittest -q`。离线测试使用临时目录，无需模型配额。
-2. 正常使用一个足够长的 Neon 主会话。达到阈值后，留意可见的 `[AGY-HANDOFF B]` 交接记录。手动输入 `/compact` 只能检查原话恢复，不能验证主动交接。
-3. 在当前会话的 `transcript_full.jsonl` 中依次核对交接记录、`/compact`、真正的 `CHECKPOINT`、`[AGY-HANDOFF-RESTORE B]`。再确认下一步遵守最新约束。`[AGY-TASK-RESTORE v1 …]` 是共用原话恢复的消息标记。
+2. 正常使用一个足够长的 Neon 主会话。达到阈值后，留意可见的 `[AGY-INTENT-KEEPER HANDOFF]` 交接记录。手动输入 `/compact` 只能检查原话恢复，不能验证主动交接。
+3. 在当前会话的 `transcript_full.jsonl` 中依次核对交接记录、`/compact`、真正的 `CHECKPOINT`、`[AGY-INTENT-KEEPER RESTORE]`。再确认下一步遵守最新约束。`[AGY-TASK-RESTORE v1 …]` 是共用原话恢复的消息标记。
 
 | 本机位置 | 用途 |
 | --- | --- |
 | `~/.gemini/config/hooks.json`、`~/.gemini/config/hooks/` | 注册 Hook、保存脚本副本。首次备份在 `~/.gemini/config/agy-task-recovery.before.json`。 |
 | `~/.gemini/config/sidecars/agy-desktop-handoff/`、`~/.gemini/config/config.json` | 桌面后台组件及启用状态 |
 | `~/.zshrc` | CLI 选项添加的有标记启动片段。不会替换 agy 二进制文件。 |
-| `~/.gemini/antigravity/brain/<会话 ID>/.system_generated/logs/` | 桌面日志与 `.agy-desktop-b.json` |
-| `~/.gemini/antigravity-cli/brain/<会话 ID>/.system_generated/logs/` | CLI 日志与 `.agy-handoff-b.json` |
+| `~/.gemini/antigravity/brain/<会话 ID>/.system_generated/logs/` | 桌面日志与 `.agy-intent-keeper.json` |
+| `~/.gemini/antigravity-cli/brain/<会话 ID>/.system_generated/logs/` | CLI 日志与 `.agy-intent-keeper.json` |
 
-**实测**　一次桌面 Neon XHigh 合成任务在 417,656 token 触发交接，压缩后的首次模型输入为 25,678 token。回答保留了改色、撤销、限范围恢复和待人工确认的事项。另一轮模拟写入失败时，没有发出压缩命令。详见[实测记录](VERIFICATION.md)。这些样例验证执行顺序，不能据此估计遗忘率下降多少。
+**实测**　重构前的一次桌面 Neon XHigh 合成任务在 417,656 token 触发交接，压缩后的首次模型输入为 25,678 token。回答保留了改色、撤销、限范围恢复和待人工确认的事项。另一轮模拟写入失败时，没有发出压缩命令。详见[实测记录](VERIFICATION.md)。这些样例验证执行顺序，不能据此估计遗忘率下降多少。
 
 ## 限制与停用
 

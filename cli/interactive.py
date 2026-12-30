@@ -19,6 +19,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import handoff as h  # noqa: E402
+from handoff import chat, keeper  # noqa: E402
 
 AGY = str(Path.home() / ".local/bin/agy")
 SETTINGS = Path.home() / ".gemini/antigravity-cli/settings.json"
@@ -40,19 +41,23 @@ def status():
         )
         ok = clear and info.get("agent_state") == "idle"
         pct = (info.get("context_window") or {}).get("used_percentage")
-        h.atomic(
+        keeper.atomic(
             d / "status",
             dict(
-                id=info.get("conversation_id"), time=time.time(), ok=ok, clear=clear, pct=pct or 0
+                id=info.get("conversation_id"),
+                time=time.time(),
+                ok=ok,
+                clear=clear,
+                pct=pct or 0,
             ),
         )
         if (
             type(pct) in (int, float)
             and 0 <= pct < 80
             and info.get("conversation_id")
-            and h.get(d / "wait-for-drop").get("id") == info["conversation_id"]
+            and keeper.get(d / "wait-for-drop").get("id") == info["conversation_id"]
         ):
-            h.atomic(d / "wait-for-drop", {})
+            keeper.atomic(d / "wait-for-drop", {})
     except Exception:
         pass
     sys.stdout.buffer.write(raw)
@@ -63,7 +68,7 @@ def config(args):
     if (
         not os.isatty(0)
         or not os.isatty(1)
-        or os.environ.get(h.RUN)
+        or h.active_run()
         or os.environ.get("AGY_HANDOFF_OFF")
         or os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE")
         or os.environ.get("TERM") in ("dumb", None)
@@ -107,7 +112,7 @@ def config(args):
             "-B",
             "-S",
             str(HERE / "interactive.py"),
-            "--b-statusline-private",
+            "--intent-keeper-status",
         ]
     )
     line["command"] = passthrough + " | ( " + cmd + "\n)"
@@ -155,7 +160,7 @@ class Guard:
     def key(self, data):
         if self.turn is not None:
             try:
-                h.atomic(self.d / "armed", {})
+                keeper.atomic(self.d / "armed", {})
             except OSError:
                 pass
         self.typed = True
@@ -165,7 +170,7 @@ class Guard:
             self.last_enter = self.last_key
 
     def update(self):
-        e = h.get(self.d / "event")
+        e = keeper.get(self.d / "event")
         ts = e.get("time", 0)
         if ts <= self.stamp:
             return
@@ -181,9 +186,9 @@ class Guard:
                 and os.get_terminal_size(0).columns >= 76
                 and os.tcgetpgrp(0) == os.getpgrp()
             ):
-                h.atomic(self.d / "armed", dict(id=self.turn, step=e["step"]))
+                keeper.atomic(self.d / "armed", dict(id=self.turn, step=e["step"]))
             else:
-                h.atomic(self.d / "armed", {})
+                keeper.atomic(self.d / "armed", {})
         elif (
             e.get("kind") == "saved"
             and self.turn == e.get("id")
@@ -202,7 +207,7 @@ class Guard:
             return False
         if age < 0.55:
             return False
-        state = h.get(self.d / "status")
+        state = keeper.get(self.d / "status")
         if (
             state.get("id") != e["id"]
             or state.get("ok") is not True
@@ -219,8 +224,8 @@ class Guard:
             return False
         if select.select([0], [], [], 0)[0]:
             return False
-        p = h.log_path(e["id"])
-        note, after = h.validated(p, e["step"])
+        p = chat.log_path(e["id"])
+        note, after = chat.validated(p, e["step"])
         return bool(note and not after)
 
 
@@ -228,7 +233,7 @@ def type_compact(g, fd, pid):
     # Never send keystrokes to an existing external terminal. Only the child PTY
     # is writable; user input always wins. Never answer a confirmation dialog.
     e = g.ready
-    h.atomic(g.d / "armed", {})
+    keeper.atomic(g.d / "armed", {})
     g.turn = None
     write(fd, COMMAND)
     buf = b""
@@ -247,11 +252,11 @@ def type_compact(g, fd, pid):
             return
         if not watch and menu(buf) and time.monotonic() - start > 0.13:
             if g.eligible(fd, pid):
-                h.atomic(g.d / "sent", dict(id=e["id"], step=e["step"], time=time.time()))
+                keeper.atomic(g.d / "sent", dict(id=e["id"], step=e["step"], time=time.time()))
                 if not select.select([0], [], [], 0)[0]:
                     write(fd, b"\r")
                     return
-                h.atomic(g.d / "sent", {})
+                keeper.atomic(g.d / "sent", {})
             write(fd, b"\x7f" * len(COMMAND))
             return
     # Do not press Enter when the interface is unrecognized.
@@ -288,7 +293,14 @@ def drive(fd, pid, d):
                         type_compact(g, fd, pid)
                     finally:
                         g.ready = None
-            except (ValueError, TypeError, OSError, KeyError, IndexError, AttributeError):
+            except (
+                ValueError,
+                TypeError,
+                OSError,
+                KeyError,
+                IndexError,
+                AttributeError,
+            ):
                 g.ready = None
     finally:
         termios.tcsetattr(0, termios.TCSANOW, state)
@@ -299,12 +311,12 @@ def direct(args):
 
 
 def run(args, settings):
-    with tempfile.TemporaryDirectory(prefix="agy-b-", dir="/private/tmp") as folder:
+    with tempfile.TemporaryDirectory(prefix=h.PREFIX, dir="/private/tmp") as folder:
         pid, fd = pty.fork()
         if pid == 0:
             try:
                 os.environ[h.RUN] = folder
-                os.execv(AGY, [AGY, "--settings", h.dump(settings)] + args)
+                os.execv(AGY, [AGY, "--settings", keeper.dump(settings)] + args)
             finally:
                 os._exit(127)
 
@@ -325,7 +337,7 @@ def run(args, settings):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--b-statusline-private"] and os.environ.get(h.RUN):
+    if sys.argv[1:] in (["--intent-keeper-status"], ["--b-statusline-private"]) and h.active_run():
         status()
     else:
         args = sys.argv[1:]

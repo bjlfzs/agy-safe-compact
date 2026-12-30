@@ -1,4 +1,4 @@
-# Verifying agy Intent Keeper v0.2
+# Verifying agy Intent Keeper
 
 [English guide](README.md) · [中文使用说明](README.zh-CN.md)
 
@@ -20,6 +20,18 @@ The tests use synthetic transcripts and temporary profiles. They require no mode
 | `test_desktop` | Threshold boundaries, save failures, changed notes, activity during the idle delay, timeouts, duplicate requests, rearming in long tasks and one-time recovery |
 | `test_cli` | Token and percentage thresholds, stale status updates, draft input, menu recognition, failed saves and checkpoint correlation |
 | `test_recovery`, `test_delayed`, `test_intent` | Original instructions, revisions and cancellations, old plans, delayed checkpoints, filtering and isolation |
+
+## Checks on the shared module in main
+
+The macOS suite passed all 91 tests. The following additional checks used disposable user profiles. They exercise compatibility and command handling without starting a new Neon conversation.
+
+| Check | Result |
+| --- | --- |
+| Upgrade the published v0.2 archive | Six paths passed, covering CLI only, desktop only, both together, both orders of a staged upgrade and reactivation after disabling both clients. Repeating enable made zero changes. Unrelated settings and shell edits survived removal. |
+| Installed commands | The zsh entry point passed through the same version as the local agy 1.6.6 binary. A real pseudo-terminal with a simulated CLI and a desktop worker with a simulated host each completed a save, command dispatch, checkpoint and one recovery. |
+| Replay previously recorded Neon test events | One CLI and two desktop checkpoints matching the v0.2 protocol restored all three saved fields once each. An earlier experimental prompt that v0.2 rejected was also rejected by the new reader. |
+
+These checks compare stored fields and exercise the adapters. They cannot tell whether Neon captured every requirement. The live checks below were recorded **before** this refactor.
 
 ## Live desktop checks
 
@@ -47,11 +59,11 @@ A read-only file was rechecked after resumption. Inspect receipts before repeati
 
 ## Check your installation
 
-Run `/usr/bin/python3 -I -B install.py status` from the checkout. Registration and a current desktop heartbeat establish that the components are present. For a live check, use a disposable chat with no sensitive data. A manual `/compact` skips the automatic threshold test.
+For the current `main` checkout, run `/usr/bin/python3 -I -B install.py status` from the checkout. Registration and a current desktop heartbeat establish that the components are present. For a live check, use a disposable chat with no sensitive data. A manual `/compact` skips the automatic threshold test.
 
 1. Record a goal, a cancellation, a partial reinstatement and one item awaiting confirmation. Work in the same chat until the threshold is crossed.
-2. Check the local transcript for the model's `[AGY-HANDOFF B]` record, a `/compact` input and a completed `CHECKPOINT`. An ordinary model reply summarizing the chat is insufficient.
+2. Check the local transcript for the model's `[AGY-INTENT-KEEPER HANDOFF]` record, a `/compact` input and a completed `CHECKPOINT`. An ordinary model reply summarizing the chat is insufficient.
 3. For interrupted work, watch for automatic continuation. For a completed turn, send a normal follow-up without restating the details.
-4. Find `[AGY-HANDOFF-RESTORE B]` in a system message, and compare the next answer to your list. A separate `[AGY-TASK-RESTORE v1 …]` marker identifies the shared history hook.
+4. Find `[AGY-INTENT-KEEPER RESTORE]` in a system message, and compare the next answer to your list. A separate `[AGY-TASK-RESTORE v1 …]` marker identifies the shared history hook.
 
 The live checks used isolated installations of the adapters. Packaging, combined installation and removal were tested offline. Client updates can change log formats, menus, and local command handling. These are functional checks, not a controlled measurement of long-task success rates. The repository contains no live transcripts.

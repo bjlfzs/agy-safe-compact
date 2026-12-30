@@ -14,6 +14,7 @@ hooks.json
 **/before/
 .agy-desktop-b*
 .agy-handoff-b*
+.agy-intent-keeper*
 config.json
 *.screen
 *.events

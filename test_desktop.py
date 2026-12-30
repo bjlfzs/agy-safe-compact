@@ -7,6 +7,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent / "desktop"))
 import desktop as m
 import base as h
+from base import chat, keeper
 import worker as w
 import time
 
@@ -15,11 +16,11 @@ class DesktopTests(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.TemporaryDirectory()
         self.addCleanup(self.d.cleanup)
-        h.ROOT = Path(self.d.name) / "antigravity/brain"
+        chat.root = Path(self.d.name) / "antigravity/brain"
         h.RUNTIME = Path(self.d.name) / "runtime"
-        h.atomic(h.runtime() / "heartbeat", dict(time=time.time()))
+        keeper.atomic(h.runtime() / "heartbeat", dict(time=time.time()))
         self.c = "a" * 36
-        self.p = h.log_path(self.c)
+        self.p = chat.log_path(self.c)
         self.p.parent.mkdir(parents=True)
         self.model = "gemini-4-neon-xhigh"
         self.req = dict(
@@ -43,7 +44,7 @@ class DesktopTests(unittest.TestCase):
             )
         )
         with self.p.open("a") as f:
-            print(h.dump(self.rows[-1]), file=f)
+            print(keeper.dump(self.rows[-1]), file=f)
 
     def pre(self, **kw):
         return m.hook(dict(self.req, hookEventName="PreInvocation", **kw))
@@ -61,17 +62,24 @@ class DesktopTests(unittest.TestCase):
             cache_read_tokens=500,
         )
 
-    def note(self, q=h.IDLE, body=""):
+    def note(self, q=keeper.IDLE, body=""):
         if not h.state(self.p):
             self.planner()
-            m.prepare(self.p, self.c, h.read(self.p, True), "work" if q == h.WORK else "idle")
+            m.prepare(
+                self.p,
+                self.c,
+                keeper.read(self.p, True),
+                "work" if q == keeper.WORK else "idle",
+            )
         self.add(
-            "SYSTEM_MESSAGE", "SYSTEM_SDK", "PostInvocation hook:\n" + q + "\n</SYSTEM_MESSAGE>"
+            "SYSTEM_MESSAGE",
+            "SYSTEM_SDK",
+            "PostInvocation hook:\n" + q + "\n</SYSTEM_MESSAGE>",
         )
         self.add(
             "PLANNER_RESPONSE",
             "MODEL",
-            body or h.TAG + "\nGoal: 门牌\nConstraints: J17 暂缓\nProgress: 仓库验收未完成",
+            body or keeper.TAG + "\nGoal: 门牌\nConstraints: J17 暂缓\nProgress: 仓库验收未完成",
             model=self.model,
             input_tokens=412000,
         )
@@ -99,30 +107,68 @@ class DesktopTests(unittest.TestCase):
 
     def test_resume_once(self):
         self.assertFalse(self.note())
-        self.assertEqual((self.p.parent / h.NOTE).stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.p.parent / keeper.NOTE).stat().st_mode & 0o777, 0o600)
         self.add("USER_INPUT", "USER_EXPLICIT", "J17 恢复且限北门")
         self.planner()
         self.assertFalse(self.post())
         self.cp()
         out = self.pre()
         self.assertIn("恢复且限北门", str(out))
-        self.assertIn(h.RESTORE, str(out))
+        self.assertIn(keeper.RESTORE, str(out))
         self.assertFalse(self.pre())
 
     def test_in_progress(self):
-        self.assertFalse(self.note(h.WORK))
+        self.assertFalse(self.note(keeper.WORK))
         self.assertFalse(self.pre())
         self.planner()
         self.assertFalse(self.post())
 
     def test_dirty(self):
         self.note()
-        (self.p.parent / h.NOTE).write_text("{}")
+        (self.p.parent / keeper.NOTE).write_text("{}")
         self.cp()
         self.assertFalse(self.pre())
 
+    def legacy_checkpoint(self):
+        self.planner()
+        self.add(
+            "SYSTEM_MESSAGE",
+            "SYSTEM_SDK",
+            "PostInvocation hook:\n" + keeper.LEGACY_IDLE + "\n</SYSTEM_MESSAGE>",
+        )
+        self.add(
+            "PLANNER_RESPONSE",
+            "MODEL",
+            "[AGY-HANDOFF B]\nGoal: 北门\nConstraints: 暂停\nProgress: 待验收",
+        )
+        note = chat.record(keeper.read(self.p))
+        self.assertEqual(note["mode"], "idle")
+        keeper.atomic(self.p.parent / ".agy-desktop-b.json", note)
+        self.add("USER_INPUT", "USER_EXPLICIT", "/compact")
+        self.cp()
+
+    def test_legacy_checkpoint_restores_once(self):
+        self.legacy_checkpoint()
+        self.assertIn("待验收", str(self.pre()))
+        self.assertFalse(self.pre())
+
+    def test_legacy_dedup_survives_upgrade(self):
+        self.legacy_checkpoint()
+        keeper.atomic(self.p.parent / ".agy-desktop-b-seen", dict(id=self.c, checkpoint=5, step=3))
+        self.assertFalse(self.pre())
+
+    def test_legacy_marker_survives_upgrade(self):
+        self.legacy_checkpoint()
+        self.add("SYSTEM_MESSAGE", "SYSTEM", "[AGY-HANDOFF-RESTORE B] restored")
+        self.assertFalse(self.pre())
+
+    def test_bad_new_note_cannot_resurrect_an_old_one(self):
+        self.legacy_checkpoint()
+        keeper.atomic(self.p.parent / keeper.NOTE, {})
+        self.assertFalse(self.pre())
+
     def test_skip(self):
-        self.note(body=h.TAG + "\nGoal: ok\nConstraints: password=demo\nProgress: yes")
+        self.note(body=keeper.TAG + "\nGoal: ok\nConstraints: password=demo\nProgress: yes")
         self.cp()
         self.assertFalse(self.pre())
 
@@ -143,13 +189,13 @@ class DesktopTests(unittest.TestCase):
         self.cp()
         self.planner(22000)
         self.add("USER_INPUT", "USER_EXPLICIT", "继续")
-        self.assertIn(h.RESTORE, str(self.pre()))
+        self.assertIn(keeper.RESTORE, str(self.pre()))
 
     def test_disk_error(self):
         self.planner()
         self.pre()
-        with patch.object(h, "atomic", side_effect=OSError):
-            self.assertIn(h.RESUME, str(self.note(h.WORK)))
+        with patch.object(keeper, "atomic", side_effect=OSError):
+            self.assertIn(keeper.RESUME, str(self.note(keeper.WORK)))
         self.cp()
         self.assertFalse(self.pre())
 
@@ -162,14 +208,19 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("force_continue", str(self.post()))
 
     def stop(self, **kw):
-        req = dict(self.req, hookEventName="Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True)
+        req = dict(
+            self.req,
+            hookEventName="Stop",
+            terminationReason="NO_TOOL_CALL",
+            fullyIdle=True,
+        )
         req.update(kw)
         return m.hook(req)
 
     def job(self):
         return h.RUNTIME / ("job-" + self.c)
 
-    def queue(self, q=h.WORK):
+    def queue(self, q=keeper.WORK):
         self.note(q)
         self.stop()
         self.assertTrue(self.job().exists())
@@ -198,10 +249,11 @@ class DesktopTests(unittest.TestCase):
         self.cp()
         with patch.object(time, "time", return_value=time.time() + 3):
             self.assertEqual(
-                self.stop(terminationReason="TERMINAL_CUSTOM_HOOK").get("decision"), "continue"
+                self.stop(terminationReason="TERMINAL_CUSTOM_HOOK").get("decision"),
+                "continue",
             )
             self.assertFalse(self.stop(terminationReason="TERMINAL_CUSTOM_HOOK"))
-            self.assertIn(h.RESTORE, str(self.pre()))
+            self.assertIn(keeper.RESTORE, str(self.pre()))
             self.assertFalse(self.pre())
 
     def test_second_cycle_without_user(self):
@@ -211,13 +263,14 @@ class DesktopTests(unittest.TestCase):
         self.cp()
         with patch.object(time, "time", return_value=time.time() + 3):
             self.assertEqual(
-                self.stop(terminationReason="TERMINAL_CUSTOM_HOOK").get("decision"), "continue"
+                self.stop(terminationReason="TERMINAL_CUSTOM_HOOK").get("decision"),
+                "continue",
             )
-            self.assertIn(h.RESTORE, str(self.pre()))
+            self.assertIn(keeper.RESTORE, str(self.pre()))
             self.planner(21280)
             self.assertFalse(self.pre())
             self.planner(409601)
-            self.assertIn(h.WORK.replace("\n", "\\n")[:12], str(self.pre()))
+            self.assertIn(keeper.WORK.replace("\n", "\\n")[:12], str(self.pre()))
 
     def test_no_background(self):
         self.note()
@@ -229,8 +282,8 @@ class DesktopTests(unittest.TestCase):
     def test_fault(self):
         self.planner()
         self.pre()
-        with patch.object(h, "atomic", side_effect=OSError):
-            self.assertIn(h.RESUME, str(self.note(h.WORK)))
+        with patch.object(keeper, "atomic", side_effect=OSError):
+            self.assertIn(keeper.RESUME, str(self.note(keeper.WORK)))
         self.stop()
         self.assertFalse(self.job().exists())
 
@@ -241,7 +294,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_tamper_after_queue(self):
         self.queue()
-        (self.p.parent / h.NOTE).write_text("{}")
+        (self.p.parent / keeper.NOTE).write_text("{}")
         self.assertFalse(self.send())
 
     def test_old_job(self):
@@ -260,7 +313,7 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.post())
 
     def test_manual_compact(self):
-        self.note(h.WORK)
+        self.note(keeper.WORK)
         self.add("USER_INPUT", "USER_EXPLICIT", "/compact")
         self.cp()
         self.assertFalse(self.stop(terminationReason="TERMINAL_CUSTOM_HOOK"))
@@ -283,9 +336,9 @@ class DesktopTests(unittest.TestCase):
 
     def test_wrong_job(self):
         self.queue()
-        s = h.get(self.job())
+        s = keeper.get(self.job())
         s["id"] = "b" * 36
-        h.atomic(self.job(), s)
+        keeper.atomic(self.job(), s)
         self.assertFalse(self.send())
 
     def test_bad_address(self):

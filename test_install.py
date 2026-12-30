@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -183,6 +184,89 @@ class InstallTests(unittest.TestCase):
         self.configure()
         self.assertEqual(json.loads(self.cfg.read_bytes())[install.NAME], prior[install.NAME])
 
+    def legacy_cli(self):
+        old = self.root / "hooks" / "agy-interactive-b"
+        data = json.loads(self.cfg.read_bytes())
+        data["agy-interactive-b"] = install.entry(old / "handoff.py")
+        data[install.NAME] = install.entry(self.dest, ("PreInvocation",))
+        self.cfg.write_bytes(install.encode(data))
+        rc = self.root.parent.parent / ".zshrc"
+        rc.write_bytes(b"# before" + install.LEGACY_BLOCK + b"# after")
+        return rc
+
+    def test_upgrade_both_preserves_other_settings(self):
+        rc = self.legacy_cli()
+        manifest = self.root / "sidecars" / install.DESKTOP / "sidecar.json"
+        manifest.parent.mkdir(parents=True)
+        old = install.sidecar(self.root / "hooks" / install.DESKTOP)
+        old["display_name"] = "Neon 任务交接"
+        manifest.write_bytes(install.encode(old))
+        self.assertIn("v0.2 detected", self.configure("status"))
+        self.configure()
+        hooks = json.loads(self.cfg.read_bytes())
+        self.assertEqual(set(hooks), {"herdr", install.NAME, install.CLI, install.DESKTOP})
+        self.assertEqual(rc.read_bytes(), b"# before" + install.BLOCK + b"# after")
+        self.assertIn("Intent Keeper", json.loads(manifest.read_bytes())["display_name"])
+        self.assertEqual(
+            list(self.root.rglob(install.CORE.name)), [self.dest.parent / install.CORE.name]
+        )
+        self.assertIn("0 files changed", self.configure())
+        self.configure("disable")
+        self.assertEqual(rc.read_bytes(), b"# before# after")
+        self.assertEqual(json.loads(self.cfg.read_bytes()), json.loads(self.original))
+
+    def test_partial_upgrade_keeps_old_cli_until_selected(self):
+        rc = self.legacy_cli()
+        before = rc.read_bytes()
+        self.configure(target="desktop")
+        self.configure("disable", "desktop")
+        self.assertEqual(rc.read_bytes(), before)
+        self.assertEqual(
+            set(json.loads(self.cfg.read_bytes())), {"herdr", install.NAME, install.LEGACY_CLI}
+        )
+        self.configure("disable", "cli")
+        self.assertEqual(json.loads(self.cfg.read_bytes()), json.loads(self.original))
+
+    def test_upgrade_refuses_a_modified_legacy_block(self):
+        rc = self.legacy_cli()
+        rc.write_bytes(rc.read_bytes().replace(b"source ", b"  source "))
+        before = (self.cfg.read_bytes(), rc.read_bytes())
+        with self.assertRaises(SystemExit):
+            self.configure()
+        self.assertEqual((self.cfg.read_bytes(), rc.read_bytes()), before)
+
+    def test_unrelated_shared_file_is_never_overwritten(self):
+        core = self.dest.parent / install.CORE.name
+        core.parent.mkdir()
+        core.write_bytes(b"unrelated")
+        with self.assertRaises(SystemExit):
+            self.configure()
+        self.assertEqual(core.read_bytes(), b"unrelated")
+        self.assertEqual(self.cfg.read_bytes(), self.original)
+
+    def test_disabled_upgrade_requires_manifest_and_exact_script(self):
+        folder = self.root / "hooks" / install.DESKTOP
+        folder.mkdir(parents=True)
+        script = folder / "base.py"
+        original = b"# fixture representing a published script"
+        script.write_bytes(original)
+        digest = hashlib.sha256(original).hexdigest()
+        with patch.dict(install.V02_DESKTOP_SHA256, {"base.py": digest}):
+            with self.assertRaises(SystemExit):
+                self.configure(target="desktop")
+            manifest = self.root / "sidecars" / install.DESKTOP / "sidecar.json"
+            manifest.parent.mkdir(parents=True)
+            spec = dict(install.sidecar(folder), display_name="Neon 任务交接")
+            manifest.write_bytes(install.encode(spec))
+            script.write_bytes(original + b" edited")
+            with self.assertRaises(SystemExit):
+                self.configure(target="desktop")
+            self.assertEqual(script.read_bytes(), original + b" edited")
+            self.assertEqual(self.cfg.read_bytes(), self.original)
+            script.write_bytes(original)
+            self.configure(target="desktop")
+            self.assertEqual(script.read_bytes(), (install.HERE / "desktop/base.py").read_bytes())
+
     def test_foreign_sidecar_is_not_overwritten(self):
         p = self.root / "sidecars" / install.DESKTOP / "sidecar.json"
         p.parent.mkdir(parents=True)
@@ -217,6 +301,7 @@ class InstallTests(unittest.TestCase):
         for p in [
             self.root / "config.json",
             self.dest,
+            self.dest.parent / install.CORE.name,
             self.root.parent.parent / ".zshrc",
             self.root / "sidecars" / install.DESKTOP / "sidecar.json",
         ]:

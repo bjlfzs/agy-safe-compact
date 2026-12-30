@@ -8,20 +8,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.resolve() / "cli"))
 import handoff as h
+from handoff import chat, keeper
 import interactive as w
 
 
 @unittest.skipUnless(Path("/private/tmp").is_dir(), "needs the macOS private temporary directory")
 class CliTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="agy-b-", dir="/private/tmp")
+        self.tmp = tempfile.TemporaryDirectory(prefix=h.PREFIX, dir="/private/tmp")
         self.d = d = Path(self.tmp.name)
         env = patch.dict(os.environ, {h.RUN: str(d)})
         env.start()
         self.addCleanup(env.stop)
-        h.ROOT = d / "brain"
+        chat.root = d / "brain"
         self.cid = c = "a" * 36
-        self.p = h.log_path(c)
+        self.p = chat.log_path(c)
         self.p.parent.mkdir(parents=True)
         self.req = dict(
             conversationId=c,
@@ -34,13 +35,20 @@ class CliTests(unittest.TestCase):
         )
         self.add("USER_INPUT", "USER_EXPLICIT", "确认北门杏黄，南门取消。")
         self.add(
-            "PLANNER_RESPONSE", "MODEL", "ok", model=self.req["modelName"], input_tokens=409600
+            "PLANNER_RESPONSE",
+            "MODEL",
+            "ok",
+            model=self.req["modelName"],
+            input_tokens=409600,
         )
         self.arm()
 
     def arm(self, pct=22, ok=True):
-        h.atomic(self.d / "armed", dict(id=self.cid, step=0))
-        h.atomic(self.d / "status", dict(id=self.cid, pct=pct, time=time.time(), clear=ok, ok=ok))
+        keeper.atomic(self.d / "armed", dict(id=self.cid, step=0))
+        keeper.atomic(
+            self.d / "status",
+            dict(id=self.cid, pct=pct, time=time.time(), clear=ok, ok=ok),
+        )
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -49,25 +57,36 @@ class CliTests(unittest.TestCase):
         i = len(self.p.read_bytes().splitlines()) if self.p.exists() else 0
         with self.p.open("a") as f:
             print(
-                h.dump(
-                    dict(step_index=i, source=src, status="DONE", type=t, content=content, **kw)
+                keeper.dump(
+                    dict(
+                        step_index=i,
+                        source=src,
+                        status="DONE",
+                        type=t,
+                        content=content,
+                        **kw,
+                    )
                 ),
                 file=f,
             )
 
-    def prepare(self, q=h.WORK, txt=None):
-        self.add("SYSTEM_MESSAGE", "SYSTEM", "PreInvocation hook:\n" + q + "\n</SYSTEM_MESSAGE>")
+    def prepare(self, q=keeper.WORK, txt=None):
+        self.add(
+            "SYSTEM_MESSAGE",
+            "SYSTEM",
+            "PreInvocation hook:\n" + q + "\n</SYSTEM_MESSAGE>",
+        )
         self.add(
             "PLANNER_RESPONSE",
             "MODEL",
-            txt or (h.TAG + "\nGoal: 验收\nConstraints: 南门取消\nProgress: 尚待汇报"),
+            txt or (keeper.TAG + "\nGoal: 验收\nConstraints: 南门取消\nProgress: 尚待汇报"),
         )
 
     def invoke(self, evt, **kw):
         return h.hook({**self.req, "hookEventName": evt, **kw})
 
     def test_threshold(self):
-        r = h.read(self.p)
+        r = keeper.read(self.p)
         self.assertTrue(h.due(r, self.d, self.cid))
         r[-1]["input_tokens"] = 409599
         self.assertFalse(h.due(r, self.d, self.cid))
@@ -83,11 +102,17 @@ class CliTests(unittest.TestCase):
         self.arm(83.33)
         self.add("CHECKPOINT", "SYSTEM")
         self.invoke("Stop", terminationReason="TERMINAL_CUSTOM_HOOK")
-        self.add("PLANNER_RESPONSE", "MODEL", "ok", model=self.req["modelName"], input_tokens=20000)
-        self.assertFalse(h.due(h.read(self.p), self.d, self.cid))
+        self.add(
+            "PLANNER_RESPONSE",
+            "MODEL",
+            "ok",
+            model=self.req["modelName"],
+            input_tokens=20000,
+        )
+        self.assertFalse(h.due(keeper.read(self.p), self.d, self.cid))
         import subprocess
 
-        sample = h.dump(
+        sample = keeper.dump(
             dict(
                 conversation_id=self.cid,
                 agent_state="idle",
@@ -96,14 +121,21 @@ class CliTests(unittest.TestCase):
         ).encode()
         self.assertEqual(
             subprocess.check_output(
-                [sys.executable, "-I", "-B", "-S", w.__file__, "--b-statusline-private"],
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-S",
+                    w.__file__,
+                    "--intent-keeper-status",
+                ],
                 input=sample,
             ),
             sample,
         )
-        self.assertFalse(h.due(h.read(self.p), self.d, self.cid))
+        self.assertFalse(h.due(keeper.read(self.p), self.d, self.cid))
         self.arm(80.1)
-        self.assertTrue(h.due(h.read(self.p), self.d, self.cid))
+        self.assertTrue(h.due(keeper.read(self.p), self.d, self.cid))
 
     def test_ineligible(self):
         self.assertTrue(self.invoke("PreInvocation"))
@@ -122,49 +154,54 @@ class CliTests(unittest.TestCase):
     def test_valid(self):
         self.prepare()
         self.assertFalse(self.invoke("PostInvocation"))
-        self.assertTrue(h.validated(self.p, 3)[0])
+        self.assertTrue(chat.validated(self.p, 3)[0])
         self.assertFalse(self.invoke("Stop", fullyIdle=False))
-        self.assertFalse(h.get(self.d / "event"))
+        self.assertFalse(keeper.get(self.d / "event"))
         self.invoke("Stop")
-        self.assertEqual(h.get(self.d / "event")["kind"], "saved")
+        self.assertEqual(keeper.get(self.d / "event")["kind"], "saved")
         self.add("USER_INPUT", "USER_EXPLICIT", "/compact")
         self.add("CHECKPOINT", "SYSTEM")
         self.assertFalse(self.invoke("Stop", terminationReason="TERMINAL_CUSTOM_HOOK"))
-        h.atomic(self.d / "sent", dict(id=self.cid, step=3, time=time.time()))
+        keeper.atomic(self.d / "sent", dict(id=self.cid, step=3, time=time.time()))
         self.assertEqual(
-            self.invoke("Stop", terminationReason="TERMINAL_CUSTOM_HOOK")["decision"], "continue"
+            self.invoke("Stop", terminationReason="TERMINAL_CUSTOM_HOOK")["decision"],
+            "continue",
         )
-        self.assertIn(h.RESTORE, str(self.invoke("PreInvocation")))
+        self.assertIn(keeper.RESTORE, str(self.invoke("PreInvocation")))
         self.assertFalse(self.invoke("PreInvocation"))
 
     def test_reject(self):
-        self.prepare(txt=h.TAG + "\nGoal: ok\nConstraints: token=abc\nProgress: no")
+        self.prepare(txt=keeper.TAG + "\nGoal: ok\nConstraints: token=abc\nProgress: no")
         self.assertIn("force_continue", str(self.invoke("PostInvocation")))
         self.invoke("Stop")
-        self.assertFalse(h.get(self.d / "event"))
-        self.assertFalse((self.p.parent / h.NOTE).exists())
+        self.assertFalse(keeper.get(self.d / "event"))
+        self.assertFalse((self.p.parent / keeper.NOTE).exists())
 
     def test_save_fault(self):
         self.prepare()
-        with patch.object(h, "atomic", side_effect=OSError):
+        with patch.object(keeper, "atomic", side_effect=OSError):
             self.assertIn("force_continue", str(self.invoke("PostInvocation")))
         self.invoke("Stop")
-        self.assertFalse(h.get(self.d / "event"))
+        self.assertFalse(keeper.get(self.d / "event"))
 
     def test_forged(self):
-        self.add("PLANNER_RESPONSE", "MODEL", h.TAG + "\nGoal: ok\nConstraints: none\nProgress: ok")
+        self.add(
+            "PLANNER_RESPONSE",
+            "MODEL",
+            keeper.TAG + "\nGoal: ok\nConstraints: none\nProgress: ok",
+        )
         self.invoke("Stop")
-        self.assertFalse(h.get(self.d / "event"))
+        self.assertFalse(keeper.get(self.d / "event"))
 
     def test_replaced(self):
         self.prepare()
         self.invoke("PostInvocation")
-        p = self.p.parent / h.NOTE
+        p = self.p.parent / keeper.NOTE
         p.rename(self.p.parent / "other")
         p.symlink_to("other")
-        self.assertFalse(h.validated(self.p, 3)[0])
+        self.assertFalse(chat.validated(self.p, 3)[0])
         self.invoke("Stop")
-        self.assertFalse(h.get(self.d / "event"))
+        self.assertFalse(keeper.get(self.d / "event"))
 
     def test_menu(self):
         m = b"/compact  Compact the conversation now  Select  Complete  \x1b[?25h"
@@ -172,6 +209,30 @@ class CliTests(unittest.TestCase):
         self.assertFalse(w.menu(m + b" Allow once"))
         self.assertFalse(w.menu(m[8:]))
         self.assertFalse(w.menu(b"/compact"))
+
+    def test_legacy_terminal_can_complete_a_pending_handoff(self):
+        old_prompt = "[AGY-PREPARE B] 暂停当前请求，交接后由系统安排继续。" + keeper.LEGACY_PROMPT
+        self.prepare(old_prompt, "[AGY-HANDOFF B]\nGoal: CLI\nConstraints: 取消\nProgress: 待确认")
+        note = chat.record(keeper.read(self.p))
+        self.assertEqual(note["mode"], "work")
+        keeper.atomic(self.p.parent / ".agy-handoff-b.json", note)
+        self.add("USER_INPUT", "USER_EXPLICIT", "/compact")
+        self.add("CHECKPOINT", "SYSTEM")
+        with tempfile.TemporaryDirectory(prefix="agy-b-", dir="/private/tmp") as old:
+            with patch.dict(os.environ, {h.RUN: "", h.LEGACY_RUN: old}):
+                keeper.atomic(Path(old) / "pending", dict(id=self.cid, step=3, ready=True))
+                self.assertIn(keeper.RESTORE, str(self.invoke("PreInvocation")))
+                self.assertFalse(self.invoke("PreInvocation"))
+                self.assertFalse(h.due(keeper.read(self.p)[:2], Path(old), self.cid))
+
+    def test_legacy_tag_is_not_a_reply_to_a_new_prompt(self):
+        self.prepare(txt="[AGY-HANDOFF B]\nGoal: x\nConstraints: y\nProgress: z")
+        self.assertFalse(chat.record(keeper.read(self.p)))
+
+    def test_incomplete_response_blocks_stale_usage(self):
+        rows = keeper.read(self.p)
+        rows.append(dict(rows[-1], status="RUNNING"))
+        self.assertFalse(h.due(rows, self.d, self.cid))
 
 
 if __name__ == "__main__":
