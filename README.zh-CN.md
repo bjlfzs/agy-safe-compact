@@ -1,56 +1,72 @@
-# agy-smart-compact
+# agy-safe-compact
 
-[English](README.md) · [快速安装](#快速安装) · [验证记录](VERIFICATION.md) · [下载 v0.2.1](https://github.com/bjlfzs/agy-smart-compact/releases/tag/v0.2.1) · [MIT](LICENSE)
+[English](README.md) · [快速安装](#快速安装) · [验证记录](VERIFICATION.md) · [下载 v0.2.1](https://github.com/bjlfzs/agy-safe-compact/releases/tag/v0.2.1) · [MIT](LICENSE)
 
-**面向 Gemini Neon 的结构化上下文管理工具。** 在 macOS 上的 Antigravity 桌面端和交互式 `agy` CLI 中，让长任务压缩后仍能接上你最后确认的要求。
+**面向 macOS 上 Antigravity（`agy`）的低损上下文压缩工具**（支持 Desktop 与交互式 CLI，仅限 Gemini Neon）。长对话压缩前先做结构化交接，压缩后再结合你的原话恢复，尽量不让中途改过的需求、约束和进度被压没。
 
-> **第一轮**　把 CLI 和 Web 都迁到新版 API，迁完删掉旧客户端。<br>
-> **后来**　暂停 Web 迁移，保留旧客户端。<br>
-> **又过了五十轮**　只恢复 Web 兼容性测试。等我确认后再发布。
+> **第一轮：** 把 CLI 和 Web 都迁到新版 API，迁完删掉旧客户端。<br>
+> **后来：** 暂停 Web 迁移，旧客户端先留着。<br>
+> **又过了五十轮：** 只恢复 Web 兼容性测试，等我确认后再发布。
 
-压缩后，Neon 还记得「恢复测试」和「恢复迁移」的区别吗？如果摘要遗漏了中间那次修改，旧客户端就可能被误删。
+原生 `/compact` 之后，Neon 是乖乖只跑测试，还是顺手重启 Web 迁移、把旧客户端删了？长对话一压成摘要，中途那句「先暂停」「别删」最容易被吞掉。`agy-safe-compact` 做的就是这件事：趁上下文还没爆先留好交接单，压完再连同关键原话一起塞回去，降低模型“压缩失忆”的风险。
 
-当上下文用到约 **80%** 时，agy-smart-compact 会请 Neon 把有效要求整理成三个字段。压缩后，Hook 会把这份交接和选出的用户原话一起交还给 Neon，减少遗漏变更、撤销项和待办的风险。
+## 怎么做到低损
 
-| 交接字段 | 压缩后需要记住的内容 |
+1. **用到 ~80% 先写交接单** — 快触顶前（仅针对 `gemini-4-neon*`，默认阈值 `409,600` tokens，约 512K 窗口的 80%；CLI 也会看状态栏读数），让 Neon 先把当前真正有效的要求理成三个字段：
+
+   | 字段 | 压缩后要继续守住的内容 |
+   | --- | --- |
+   | `Goal` 目标 | CLI 迁到新版 API，并通过兼容性测试。 |
+   | `Constraints` 约束 | 保留旧客户端；Web 迁移保持暂停；发布前必须等确认。 |
+   | `Progress` 进度 | CLI 已迁完，Web 兼容性测试待做。 |
+
+2. **存稳、核对后再压** — 三个字段校验通过后，写入当前会话的 `.agy-smart-compact.json`（权限 `0600`）并回读确认；等会话空闲时才触发原生 `/compact`。**只要保存失败，绝不发起压缩。**
+3. **看到 `CHECKPOINT` 后双路恢复** — 原生压缩完成后，把交接单和筛选出的用户原话（首条实质请求、近期输入、变更/撤销语句、最新任务计划）一并恢复给模型。被打断的轮次会尝试自动续跑；已经答完的会话会等你发下一句时再恢复。
+
+<details>
+<summary>底层实现与本机文件位置</summary>
+
+- [agy_smart_compact.py](agy_smart_compact.py) 负责交接格式、`gemini-4-neon*` 阈值判定（按模型输入 + 缓存读取总量对比 `409,600` tokens；CLI 也可在状态栏最新读数达到 80% 时触发）、日志校验与交接恢复。桌面端收到空闲事件后会等约 1 秒，再次核对交接文件再发 `/compact`。
+- [recovery.py](recovery.py) 负责从会话记录中挑出关键原话。Desktop 与 CLI 各自独立存储，即便会话 ID 相同也不会串用交接文件。
+- 为保持已有用户无缝升级，内部模块、sidecar 与日志标记继续沿用原 `agy-smart-compact` / `agy-desktop-handoff` 命名。
+
+| 本机路径 | 用途 |
 | --- | --- |
-| `Goal` 目标 | CLI 迁入新版 API，通过兼容性测试。 |
-| `Constraints` 约束 | 保留旧客户端，Web 迁移仍暂停。发布前需要确认。 |
-| `Progress` 进度 | CLI 已迁移，Web 兼容性测试尚未完成。 |
+| `~/.gemini/config/hooks.json`、`~/.gemini/config/hooks/` | Hook 注册与脚本（首次备份在 `~/.gemini/config/agy-task-recovery.before.json`）。 |
+| `~/.gemini/config/sidecars/agy-desktop-handoff/`、`~/.gemini/config/config.json` | 桌面端托管组件与启用状态（内部 sidecar ID 升级时保持不变）。 |
+| `~/.zshrc` | CLI 启动包装片段，不改动原有 `agy` 可执行文件。 |
+| `~/.gemini/antigravity/brain/<id>/.system_generated/logs/` | 桌面端会话日志与 `.agy-smart-compact.json`。 |
+| `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/` | CLI 会话日志与 `.agy-smart-compact.json`。 |
 
-Hook 先检查三个字段，写入本地文件并回读确认。等会话空闲后，才会请求原生 `/compact`。**保存失败时，插件不会发起压缩。** 看到已完成的 `CHECKPOINT` 后，未答完的请求会尝试自动继续。已答完的会话会等你下次正常输入时再恢复。
+</details>
 
 ## 快速安装
 
-需要 macOS、可用的 `/usr/bin/python3` 3.9 或更高版本，以及能正常使用 Neon 的 Antigravity。仅使用 Python 标准库，无需另装 Antimetro。
+**环境要求：** macOS、`/usr/bin/python3` 3.9+（纯标准库，无需另装 Antimetro），以及已可正常使用 Gemini Neon 的 Antigravity。
 
 ```sh
-git clone https://github.com/bjlfzs/agy-smart-compact.git
-cd agy-smart-compact
+git clone https://github.com/bjlfzs/agy-safe-compact.git
+cd agy-safe-compact
 /usr/bin/python3 -I -B install.py enable --target desktop
 /usr/bin/python3 -I -B install.py status
 ```
 
-如果使用 ZIP，解压后进入目录，运行最后两行即可。按需要把 `desktop` 换成下方参数。
+下载 ZIP 的话，解压后进入目录执行最后两行即可。按需把 `desktop` 换成 `cli` 或 `both`：
 
-| 参数 | 安装后怎么用 | `status` 中应看到什么 |
+| 目标 | 安装后怎么用 | `status` 正常长什么样 |
 | --- | --- | --- |
-| `desktop` | 打开 Antigravity，在 **Automations → agy-smart-compact · Neon 任务交接** 中查看组件。 | 桌面端的注册、源码匹配、托管组件、启用状态和心跳均为 `True`。 |
-| `cli` | 新开 zsh 终端，照常输入 `agy`。 | CLI 注册、源码匹配和 zsh 均为 `True`，前置条件显示 `ready`。 |
-| `both` | 两端都可使用。 | 分别检查两端的状态，以及 `Recovery registered: True`。 |
+| `desktop` | 打开 Antigravity → **Automations → `agy-smart-compact · Neon 任务交接`** | 桌面端注册、源码匹配、托管组件、启用状态和心跳全为 `True`。 |
+| `cli` | 新开一个 zsh 终端，照常敲 `agy`。 | CLI 注册、源码匹配和 zsh 为 `True`，前置条件为 `ready`。 |
+| `both` | 两端都能用。 | 上述两行均正常，且 `Recovery registered: True`。 |
 
-桌面端启动后请等几秒再检查心跳。若 `heartbeat` 一直为 `False`，请确认自动化组件已启用，再完整退出并重开应用。后台进程由应用管理。
+桌面端后台进程由应用托管，启动后等几秒再看心跳；如果 `heartbeat` 一直是 `False`，确认自动化组件已启用后完整重开应用即可。
 
-**生效范围和成本**　主动交接对当前用户的所有项目生效。即便只启用一端，公用的原话恢复 Hook 也可能在**两端**符合条件的主会话里补回历史片段。每次主动交接会增加一次可见的模型调用，原生压缩也可能消耗额度。请关闭其他自动压缩器，避免重复触发。
-
-### CLI 使用条件
-
-需要交互式 zsh、默认路径 `~/.local/bin/agy`、至少 76 列的终端和已启用的[命令式状态栏](https://antigravity.google/docs/cli/statusline/)。新终端中运行 `whence -w agy` 应显示 `agy: function`。
+**用 CLI 的前置条件：** 交互式 zsh、默认路径 `~/.local/bin/agy`、终端宽度 ≥ 76 列、开启[命令式状态栏](https://antigravity.google/docs/cli/statusline/)（新终端运行 `whence -w agy` 应输出 `agy: function`）。想临时绕过主动交接一次，直接跑 `command agy`（公用的原话恢复仍生效）。
 
 <details>
-<summary>没有命令式状态栏时，如何配置</summary>
+<summary>CLI 命令式状态栏配置 & 伪终端包装说明</summary>
 
-如果已有可用的命令式状态栏，直接保留它。否则可将下面的 `statusLine` 字段合并进 `~/.gemini/antigravity-cli/settings.json`。保留文件中的其他键。示例只向终端输出上下文百分比。
+已有命令式状态栏的话保持不变即可；没有的话，把下面这段 `statusLine` 合并进 `~/.gemini/antigravity-cli/settings.json`（保留文件里其他配置）：
 
 ```json
 {
@@ -62,45 +78,44 @@ cd agy-smart-compact
 }
 ```
 
+CLI 包装器通过独立伪终端（PTY）转发输入，只向自己拉起的子进程发送命令。一旦检测到新按键、未发草稿、待审批操作或不认识的命令菜单，会自动取消提交。自定义键位、Vim 模式、共享服务、自定义压缩覆盖或部分特殊参数会直接退回原版 `agy`。
+
 </details>
 
-CLI 入口通过独立伪终端转发输入，只向自己启动的 agy 提交命令。检测到新按键、草稿、待审批操作或不认识的命令菜单时会放弃自动提交。自定义键位、Vim、共享服务、自定义压缩上限和部分特殊参数可能使入口直接运行原版。临时绕过主动交接可用 `command agy`，原话恢复仍然有效。
+## 更新、停用与验证
 
-## 更新与停用
-
-请先等当前任务结束。如果已有仓库指向本项目，可以运行 `git pull --ff-only`，也可以按上面的方式重新克隆。对正在使用的入口重新执行 `enable`，然后重开应用和终端。安装器会就地迁移未修改的启动片段，保留无关配置，遇到注册冲突时停止。旧脚本和会话记录会留在本机。读取旧交接时，会先核对原始会话日志。
-
-要停用所有组件，请在仓库根目录运行下面的命令，然后重启对应客户端。只停用一端时，在第一条命令后追加 `--target cli` 或 `--target desktop`。只要还有一端启用，公用的原话恢复 Hook 就会保留。
+停用全部组件（只想关一端可追加 `--target cli` 或 `--target desktop`，然后重启对应客户端；只要还有一端开着，公用的原话恢复 Hook 会继续保留）：
 
 ```sh
 /usr/bin/python3 -I -B install.py disable
 /usr/bin/python3 -I -B install.py status
 ```
 
-## 如何验证
+<details>
+<summary>如何更新已有安装</summary>
 
-1. 在仓库根目录运行 `/usr/bin/python3 -B -m unittest -q`。离线测试无需模型账号。
-2. 在一个足够长、没有敏感内容的 Neon 会话中观察 `[AGY-SMART-COMPACT HANDOFF]`。手动输入 `/compact` 会跳过自动触发流程。
-3. 在同一份日志中依次确认交接记录、`/compact`、已完成的 `CHECKPOINT` 和 `[AGY-SMART-COMPACT RESTORE]`。检查下一步是否符合最新修改。`[AGY-TASK-RESTORE v1 …]` 是独立的原话恢复标记。
+1. 先等手头任务跑完。
+2. 在原仓库目录跑 `git pull --ff-only`（或重新 clone 一份），对正在用的目标重跑一遍 `enable`。
+3. 重启 Antigravity，新开一个终端。
 
-**v0.2.1 验证结果**　94 项离线测试通过。回放 3 个此前录制的 Neon 压缩检查点时，每次都只恢复一次，三个字段与保存内容完全一致。这能验证交接数据的恢复，无法据此判断模型在写摘要时遗漏了多少要求。详见[验证方法和先前的在线实测](VERIFICATION.md)。
+安装器会就地迁移未改动的托管 shell 片段、保留无关配置，遇到注册冲突时主动停下。旧脚本与历史记录会留在本地，读取兼容的旧交接前会先核对原始会话日志。
 
-## 工作原理
+</details>
 
-[agy_smart_compact.py](agy_smart_compact.py) 负责交接格式、阈值判断、日志校验和恢复。默认阈值 **409,600 token** 来自参考窗口 512,000 的 80%，按模型输入与缓存读取量之和计算。CLI 还可以根据最新的状态栏读数在达到 80% 时触发。桌面端在收到空闲事件后等待约一秒，再次核对记录后提交命令。
+**验证是否生效：**
 
-[recovery.py](recovery.py) 单独挑选第一条实质请求、近期输入、重要修订和最新任务计划。两端使用独立目录，即使会话 ID 相同也不会共用交接文件。
+1. 跑离线单测（无需模型账号）：`/usr/bin/python3 -B -m unittest -q`
+2. 在一条较长、不含敏感信息的 Neon 对话里，留意是否出现 `[AGY-SMART-COMPACT HANDOFF]`（手动敲 `/compact` 会绕过自动触发）。
+3. 在同一份日志里按顺序确认：交接记录 → `/compact` → 已完成的 `CHECKPOINT` → `[AGY-SMART-COMPACT RESTORE]`（原话恢复会带独立标记 `[AGY-TASK-RESTORE v1 …]`），并观察 Neon 是否遵守了最新变更。
 
-| 本机位置 | 用途 |
-| --- | --- |
-| `~/.gemini/config/hooks.json` 和 `~/.gemini/config/hooks/` | Hook 注册和脚本。首次备份在 `~/.gemini/config/agy-task-recovery.before.json`。 |
-| `~/.gemini/config/sidecars/agy-desktop-handoff/` 和 `~/.gemini/config/config.json` | 桌面组件和启用状态。升级时保持组件内部 ID 不变。 |
-| `~/.zshrc` | CLI 启动片段，保留原有 agy 二进制文件。 |
-| `~/.gemini/antigravity/brain/<id>/.system_generated/logs/` | 桌面日志和 `.agy-smart-compact.json` |
-| `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/` | CLI 日志和 `.agy-smart-compact.json` |
+**v0.2.1 验证记录：** 94 项离线测试通过；回放 3 个此前录制的 Neon 压缩检查点均准确恢复一次，三个字段完整无缺。回放只验证“存下的交接有没有完整还回去”，无法衡量模型写交接时漏了多少细节，详见 [VERIFICATION.md](VERIFICATION.md)。
 
-**限制和隐私**　模型可能遗漏细节。检查发生在模型调用边界，大段输出可能直接越过阈值，Antigravity 自身的自动压缩也可能先于恢复发生。客户端升级、用户插入新输入或等待审批可能会中断自动流程。交接提示词目前为中文。重复执行外部操作前，请先核对回执。
+## 注意事项与隐私边界
 
-每个会话单独保留交接文件，权限为 `0600`。恢复的内容会发给模型并留在会话历史中。敏感信息过滤可能漏检，请勿公开日志或备份。项目禁止重新发送历史输入时，请勿启用。
+- **作用范围与开销：** 对当前 macOS 用户的所有项目生效；即便只装一端，公用的原话恢复 Hook（`recovery.py`）也会在**两端**符合条件的主会话里补回历史片段。每次主动交接会多一次可见的模型调用，原生 `/compact` 也可能额外消耗额度，请不要同时开其他自动压缩器。
+- **不是 100% 无损：** 模型写交接单仍可能漏掉细节；阈值只在模型调用边界检查，单次超大输出可能直接越线，导致 Antigravity 先跑自带压缩。客户端升级、新输入或待审批操作也可能打断自动流程。交接提示词目前为中文。重复执行会影响外部状态的操作前（如提交、发消息、部署），请先核对回执。
+- **隐私与安全：** 交接文件按会话隔离并设为 `0600` 权限，但恢复出的内容会发给模型并留在聊天记录里；敏感词过滤并非万无一失，请保管好本地日志与备份，禁止重发历史输入的项目请保持停用。
 
-本项目是独立实现，参考了 [Antimetro 的空闲检查](https://github.com/izomondo/antimetro/blob/v1.5.5/src/ui.html#L2963-L3034)和[原生命令提交方式](https://github.com/izomondo/antimetro/blob/v1.5.5/src/main.rs#L1964-L2013)。另见 Antigravity 官方文档中的 [Hooks](https://antigravity.google/docs/hooks/)、[Sidecars](https://antigravity.google/docs/sidecars/) 和 [压缩命令](https://antigravity.google/docs/commands/compact/)。
+---
+
+本项目为独立实现，参考了 Antimetro 的[空闲检查](https://github.com/izomondo/antimetro/blob/v1.5.5/src/ui.html#L2963-L3034)与[原生命令分发](https://github.com/izomondo/antimetro/blob/v1.5.5/src/main.rs#L1964-L2013)。另见 Antigravity 官方文档：[Hooks](https://antigravity.google/docs/hooks/) · [Sidecars](https://antigravity.google/docs/sidecars/) · [Compaction](https://antigravity.google/docs/commands/compact/)。
