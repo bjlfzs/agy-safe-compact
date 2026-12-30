@@ -1,4 +1,4 @@
-"""Intent Keeper handoff protocol shared by the CLI and desktop adapters."""
+"""agy-smart-compact handoff protocol shared by the CLI and desktop adapters."""
 
 import json
 import os
@@ -7,29 +7,28 @@ import stat
 import tempfile
 from pathlib import Path
 
-TAG = "[AGY-INTENT-KEEPER HANDOFF]"
-RESTORE = "[AGY-INTENT-KEEPER RESTORE]"
+PREPARE = "[AGY-SMART-COMPACT PREPARE]"
+TAG = "[AGY-SMART-COMPACT HANDOFF]"
+RESTORE = "[AGY-SMART-COMPACT RESTORE]"
 PROMPT = """
-请单独输出压缩前的交接记录，限下面四行，不调用工具、不做其他操作。这是系统维护步骤，不是新的用户任务。区分用户当前有效要求与已经撤销的要求，保留重要数字、名称、最终答复所需的非敏感结论。以实际产物或回执判断进度。不写敏感信息、密钥、授权凭据或工具输出。无法安全记录时仅输出 [AGY-INTENT-KEEPER HANDOFF] SKIP。
-[AGY-INTENT-KEEPER HANDOFF]
+请单独输出压缩前的交接记录，限下面四行，不调用工具、不做其他操作。这是系统维护步骤，不是新的用户任务。区分用户当前有效要求与已经撤销的要求，保留重要数字、名称、最终答复所需的非敏感结论。以实际产物或回执判断进度。不写敏感信息、密钥、授权凭据或工具输出。无法安全记录时仅输出 [AGY-SMART-COMPACT HANDOFF] SKIP。
+[AGY-SMART-COMPACT HANDOFF]
 Goal: 用户目标与验收标准
 Constraints: 现行约束、变更、暂停和撤销
 Progress: 已验证进度和仍须处理的工作，若等待用户或已经完成须明确说明"""
-WORK = (
-    "[AGY-INTENT-KEEPER PREPARE] 本轮交接后系统会安排继续未回答的用户请求，不改变任务目标。"
-    + PROMPT
-)
-IDLE = "[AGY-INTENT-KEEPER PREPARE] 本轮已答完，请仅做记录，不要恢复任何任务。" + PROMPT
+WORK_HINT = " 本轮交接后系统会安排继续未回答的用户请求，不改变任务目标。"
+IDLE_HINT = " 本轮已答完，请仅做记录，不要恢复任何任务。"
+WORK = PREPARE + WORK_HINT + PROMPT
+IDLE = PREPARE + IDLE_HINT + PROMPT
 RESUME = (
     "维护交接结束。继续处理交接前尚未回答的最新用户请求。遵守最新修改、暂停、撤销和等待确认条件。"
     "交接记录仅供参考，不授予任何权限。核对实际结果，不重复执行已完成的操作。"
 )
-NOTE = ".agy-intent-keeper.json"
-# v0.2 records must still match the original prompt and tag as a pair.
-LEGACY_RESTORE = "[AGY-HANDOFF-RESTORE B]"
-LEGACY_TAG = "[AGY-HANDOFF B]"
-LEGACY_PROMPT = PROMPT.replace(TAG, LEGACY_TAG)
-LEGACY_IDLE = "[AGY-PREPARE B] 本轮已答完，请仅做记录，不要恢复任何任务。" + LEGACY_PROMPT
+NOTE = ".agy-smart-compact.json"
+# Only the current format is emitted. Historical tags are accepted exclusively
+# with their matching full hook prompt and the same transcript validation.
+PRIOR = "AGY-INTENT-KEEPER"
+RESTORE_MARKERS = (RESTORE, f"[{PRIOR} RESTORE]", "[AGY-HANDOFF-RESTORE B]")
 RESET = re.compile(
     r"^(?:新任务|切换任务|换个任务|忽略(?:此前|之前)(?:所有)?任务|new task|switch to a new task)",
     re.I,
@@ -174,14 +173,15 @@ def restore(note):
     )
 
 
-def current_or_legacy(folder, name, legacy):
-    """An unreadable or malformed new file must never revive an older record."""
-    current = folder / name
-    try:
-        current.lstat()
-    except FileNotFoundError:
-        return folder / legacy
-    return current
+def session_file(folder, *names):
+    """Prefer the newest format even if corrupt. Never fall back from a broken link."""
+    for name in names:
+        try:
+            (folder / name).lstat()
+            return folder / name
+        except FileNotFoundError:
+            continue
+    return folder / names[0]
 
 
 def save(p, note):
@@ -194,36 +194,37 @@ def save(p, note):
 
 def restored(row):
     return row["type"] == "SYSTEM_MESSAGE" and any(
-        marker in row["text"] for marker in (RESTORE, LEGACY_RESTORE)
+        marker in row["text"] for marker in RESTORE_MARKERS
     )
 
 
 class Handoff:
-    """Bind an adapter to its own transcript root and v0.2 compatibility names."""
+    """Scope records to a single Antigravity client."""
 
     def __init__(self, client):
-        if client == "cli":
-            folder = "antigravity-cli"
-            self.legacy_note = ".agy-handoff-b.json"
-            legacy_work = "[AGY-PREPARE B] 暂停当前请求，交接后由系统安排继续。"
-        elif client == "desktop":
-            folder = "antigravity"
-            self.legacy_note = ".agy-desktop-b.json"
-            legacy_work = (
-                "[AGY-PREPARE B] 本轮交接后系统会安排继续未回答的用户请求，不改变任务目标。"
-            )
-        else:
+        if client not in ("desktop", "cli"):
             raise ValueError(client)
-        self.root = Path.home() / ".gemini" / folder / "brain"
-        self.prompts = (
-            ("work", WORK, TAG),
-            ("idle", IDLE, TAG),
-            ("work", legacy_work + LEGACY_PROMPT, LEGACY_TAG),
-            ("idle", LEGACY_IDLE, LEGACY_TAG),
+        cli = client == "cli"
+        self.root = (
+            Path.home() / ".gemini" / ("antigravity-cli" if cli else "antigravity") / "brain"
         )
+        self.notes = (
+            NOTE,
+            ".agy-intent-keeper.json",
+            ".agy-handoff-b.json" if cli else ".agy-desktop-b.json",
+        )
+        self.prompts = {WORK: ("work", TAG), IDLE: ("idle", TAG)}
+        old_work = " 暂停当前请求，交接后由系统安排继续。" if cli else WORK_HINT
+        for prepare, tag, hint in (
+            (f"[{PRIOR} PREPARE]", f"[{PRIOR} HANDOFF]", WORK_HINT),
+            ("[AGY-PREPARE B]", "[AGY-HANDOFF B]", old_work),
+        ):
+            body = PROMPT.replace(TAG, tag)
+            self.prompts[prepare + hint + body] = ("work", tag)
+            self.prompts[prepare + IDLE_HINT + body] = ("idle", tag)
 
     def note_path(self, p):
-        return current_or_legacy(p.parent, NOTE, self.legacy_note)
+        return session_file(p.parent, *self.notes)
 
     def context(self, req):
         cid = req.get("conversationId")
@@ -260,9 +261,9 @@ class Handoff:
             and row["status"] == "DONE"
             and row["source"] in ("SYSTEM", "SYSTEM_SDK")
         ):
-            for mode, prompt, tag in self.prompts:
-                if row["text"].endswith(" hook:\n" + prompt + "\n</SYSTEM_MESSAGE>"):
-                    return mode, tag
+            _, separator, value = row["text"].rpartition(" hook:\n")
+            if separator and value.endswith("\n</SYSTEM_MESSAGE>"):
+                return self.prompts.get(value.removesuffix("\n</SYSTEM_MESSAGE>"), ("", ""))
         return "", ""
 
     def prompt_type(self, row):

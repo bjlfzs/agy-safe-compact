@@ -191,7 +191,7 @@ class InstallTests(unittest.TestCase):
         data[install.NAME] = install.entry(self.dest, ("PreInvocation",))
         self.cfg.write_bytes(install.encode(data))
         rc = self.root.parent.parent / ".zshrc"
-        rc.write_bytes(b"# before" + install.LEGACY_BLOCK + b"# after")
+        rc.write_bytes(b"# before" + install.BLOCKS["agy-interactive-b"] + b"# after")
         return rc
 
     def test_upgrade_both_preserves_other_settings(self):
@@ -201,12 +201,12 @@ class InstallTests(unittest.TestCase):
         old = install.sidecar(self.root / "hooks" / install.DESKTOP)
         old["display_name"] = "Neon 任务交接"
         manifest.write_bytes(install.encode(old))
-        self.assertIn("v0.2 detected", self.configure("status"))
+        self.assertIn("Previous CLI detected", self.configure("status"))
         self.configure()
         hooks = json.loads(self.cfg.read_bytes())
         self.assertEqual(set(hooks), {"herdr", install.NAME, install.CLI, install.DESKTOP})
         self.assertEqual(rc.read_bytes(), b"# before" + install.BLOCK + b"# after")
-        self.assertIn("Intent Keeper", json.loads(manifest.read_bytes())["display_name"])
+        self.assertIn("agy-smart-compact", json.loads(manifest.read_bytes())["display_name"])
         self.assertEqual(
             list(self.root.rglob(install.CORE.name)), [self.dest.parent / install.CORE.name]
         )
@@ -222,7 +222,7 @@ class InstallTests(unittest.TestCase):
         self.configure("disable", "desktop")
         self.assertEqual(rc.read_bytes(), before)
         self.assertEqual(
-            set(json.loads(self.cfg.read_bytes())), {"herdr", install.NAME, install.LEGACY_CLI}
+            set(json.loads(self.cfg.read_bytes())), {"herdr", install.NAME, "agy-interactive-b"}
         )
         self.configure("disable", "cli")
         self.assertEqual(json.loads(self.cfg.read_bytes()), json.loads(self.original))
@@ -234,6 +234,28 @@ class InstallTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.configure()
         self.assertEqual((self.cfg.read_bytes(), rc.read_bytes()), before)
+
+    def test_mixed_cli_registrations_converge_to_one(self):
+        rc = self.legacy_cli()
+        prior = "agy-intent-keeper-cli"
+        data = json.loads(self.cfg.read_bytes())
+        data[prior] = install.entry(self.root / "hooks" / prior / "handoff.py")
+        self.cfg.write_bytes(install.encode(data))
+        rc.write_bytes(rc.read_bytes() + install.BLOCKS[prior])
+        self.configure(target="cli")
+        self.assertEqual(
+            set(json.loads(self.cfg.read_bytes())), {"herdr", install.NAME, install.CLI}
+        )
+        self.assertEqual(rc.read_bytes(), b"# before" + install.BLOCK + b"# after")
+        self.assertIn("0 files changed", self.configure(target="cli"))
+
+    def test_previous_cli_registration_with_user_edits_is_protected(self):
+        data = json.loads(self.original)
+        data["agy-intent-keeper-cli"] = {"Stop": [{"command": "user command"}]}
+        self.cfg.write_bytes(install.encode(data))
+        with self.assertRaises(SystemExit):
+            self.configure(target="cli")
+        self.assertEqual(json.loads(self.cfg.read_bytes()), data)
 
     def test_unrelated_shared_file_is_never_overwritten(self):
         core = self.dest.parent / install.CORE.name
@@ -250,8 +272,10 @@ class InstallTests(unittest.TestCase):
         script = folder / "base.py"
         original = b"# fixture representing a published script"
         script.write_bytes(original)
-        digest = hashlib.sha256(original).hexdigest()
-        with patch.dict(install.V02_DESKTOP_SHA256, {"base.py": digest}):
+        for name in ("desktop.py", "worker.py"):
+            (folder / name).write_bytes(original)
+        digest = hashlib.sha256(b"\0".join([original] * 3)).hexdigest()
+        with patch.dict(install.PRIOR_DESKTOP, {"Neon 任务交接": digest}):
             with self.assertRaises(SystemExit):
                 self.configure(target="desktop")
             manifest = self.root / "sidecars" / install.DESKTOP / "sidecar.json"

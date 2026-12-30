@@ -1,4 +1,4 @@
-"""State and scheduling for the Intent Keeper desktop sidecar."""
+"""State and scheduling for the agy-smart-compact desktop sidecar."""
 
 import os
 import sys
@@ -6,11 +6,11 @@ import time
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
-import agy_intent_keeper as keeper  # noqa: E402
+import agy_smart_compact as core  # noqa: E402
 
-chat = keeper.Handoff("desktop")
+chat = core.Handoff("desktop")
 RUNTIME = Path(__file__).resolve().parent / "runtime"
-STATE = ".agy-intent-keeper-state"
+STATE = ".agy-smart-compact-state"
 
 
 def runtime():
@@ -22,17 +22,19 @@ def runtime():
 
 
 def live():
-    stamp = keeper.get(RUNTIME / "heartbeat")
+    stamp = core.get(RUNTIME / "heartbeat")
     return 0 <= time.time() - stamp.get("time", 0) < 18 and not (RUNTIME / "disabled").exists()
 
 
 def state(p):
-    return keeper.get(keeper.current_or_legacy(p.parent, STATE, ".agy-desktop-b-state"))
+    return core.get(
+        core.session_file(p.parent, STATE, ".agy-intent-keeper-state", ".agy-desktop-b-state")
+    )
 
 
 def mark(p, cid, step, phase, **kw):
     obj = dict(id=cid, step=step, phase=phase, time=time.time(), **kw)
-    keeper.atomic(p.parent / STATE, obj)
+    core.atomic(p.parent / STATE, obj)
     if state(p) != obj:
         raise OSError("state not durable")
     return obj

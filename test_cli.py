@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.resolve() / "cli"))
 import handoff as h
-from handoff import chat, keeper
+from handoff import chat, core
 import interactive as w
 
 
@@ -44,8 +44,8 @@ class CliTests(unittest.TestCase):
         self.arm()
 
     def arm(self, pct=22, ok=True):
-        keeper.atomic(self.d / "armed", dict(id=self.cid, step=0))
-        keeper.atomic(
+        core.atomic(self.d / "armed", dict(id=self.cid, step=0))
+        core.atomic(
             self.d / "status",
             dict(id=self.cid, pct=pct, time=time.time(), clear=ok, ok=ok),
         )
@@ -57,7 +57,7 @@ class CliTests(unittest.TestCase):
         i = len(self.p.read_bytes().splitlines()) if self.p.exists() else 0
         with self.p.open("a") as f:
             print(
-                keeper.dump(
+                core.dump(
                     dict(
                         step_index=i,
                         source=src,
@@ -70,7 +70,7 @@ class CliTests(unittest.TestCase):
                 file=f,
             )
 
-    def prepare(self, q=keeper.WORK, txt=None):
+    def prepare(self, q=core.WORK, txt=None):
         self.add(
             "SYSTEM_MESSAGE",
             "SYSTEM",
@@ -79,14 +79,14 @@ class CliTests(unittest.TestCase):
         self.add(
             "PLANNER_RESPONSE",
             "MODEL",
-            txt or (keeper.TAG + "\nGoal: 验收\nConstraints: 南门取消\nProgress: 尚待汇报"),
+            txt or (core.TAG + "\nGoal: 验收\nConstraints: 南门取消\nProgress: 尚待汇报"),
         )
 
     def invoke(self, evt, **kw):
         return h.hook({**self.req, "hookEventName": evt, **kw})
 
     def test_threshold(self):
-        r = keeper.read(self.p)
+        r = core.read(self.p)
         self.assertTrue(h.due(r, self.d, self.cid))
         r[-1]["input_tokens"] = 409599
         self.assertFalse(h.due(r, self.d, self.cid))
@@ -109,10 +109,10 @@ class CliTests(unittest.TestCase):
             model=self.req["modelName"],
             input_tokens=20000,
         )
-        self.assertFalse(h.due(keeper.read(self.p), self.d, self.cid))
+        self.assertFalse(h.due(core.read(self.p), self.d, self.cid))
         import subprocess
 
-        sample = keeper.dump(
+        sample = core.dump(
             dict(
                 conversation_id=self.cid,
                 agent_state="idle",
@@ -127,15 +127,15 @@ class CliTests(unittest.TestCase):
                     "-B",
                     "-S",
                     w.__file__,
-                    "--intent-keeper-status",
+                    "--smart-compact-status",
                 ],
                 input=sample,
             ),
             sample,
         )
-        self.assertFalse(h.due(keeper.read(self.p), self.d, self.cid))
+        self.assertFalse(h.due(core.read(self.p), self.d, self.cid))
         self.arm(80.1)
-        self.assertTrue(h.due(keeper.read(self.p), self.d, self.cid))
+        self.assertTrue(h.due(core.read(self.p), self.d, self.cid))
 
     def test_ineligible(self):
         self.assertTrue(self.invoke("PreInvocation"))
@@ -156,52 +156,52 @@ class CliTests(unittest.TestCase):
         self.assertFalse(self.invoke("PostInvocation"))
         self.assertTrue(chat.validated(self.p, 3)[0])
         self.assertFalse(self.invoke("Stop", fullyIdle=False))
-        self.assertFalse(keeper.get(self.d / "event"))
+        self.assertFalse(core.get(self.d / "event"))
         self.invoke("Stop")
-        self.assertEqual(keeper.get(self.d / "event")["kind"], "saved")
+        self.assertEqual(core.get(self.d / "event")["kind"], "saved")
         self.add("USER_INPUT", "USER_EXPLICIT", "/compact")
         self.add("CHECKPOINT", "SYSTEM")
         self.assertFalse(self.invoke("Stop", terminationReason="TERMINAL_CUSTOM_HOOK"))
-        keeper.atomic(self.d / "sent", dict(id=self.cid, step=3, time=time.time()))
+        core.atomic(self.d / "sent", dict(id=self.cid, step=3, time=time.time()))
         self.assertEqual(
             self.invoke("Stop", terminationReason="TERMINAL_CUSTOM_HOOK")["decision"],
             "continue",
         )
-        self.assertIn(keeper.RESTORE, str(self.invoke("PreInvocation")))
+        self.assertIn(core.RESTORE, str(self.invoke("PreInvocation")))
         self.assertFalse(self.invoke("PreInvocation"))
 
     def test_reject(self):
-        self.prepare(txt=keeper.TAG + "\nGoal: ok\nConstraints: token=abc\nProgress: no")
+        self.prepare(txt=core.TAG + "\nGoal: ok\nConstraints: token=abc\nProgress: no")
         self.assertIn("force_continue", str(self.invoke("PostInvocation")))
         self.invoke("Stop")
-        self.assertFalse(keeper.get(self.d / "event"))
-        self.assertFalse((self.p.parent / keeper.NOTE).exists())
+        self.assertFalse(core.get(self.d / "event"))
+        self.assertFalse((self.p.parent / core.NOTE).exists())
 
     def test_save_fault(self):
         self.prepare()
-        with patch.object(keeper, "atomic", side_effect=OSError):
+        with patch.object(core, "atomic", side_effect=OSError):
             self.assertIn("force_continue", str(self.invoke("PostInvocation")))
         self.invoke("Stop")
-        self.assertFalse(keeper.get(self.d / "event"))
+        self.assertFalse(core.get(self.d / "event"))
 
     def test_forged(self):
         self.add(
             "PLANNER_RESPONSE",
             "MODEL",
-            keeper.TAG + "\nGoal: ok\nConstraints: none\nProgress: ok",
+            core.TAG + "\nGoal: ok\nConstraints: none\nProgress: ok",
         )
         self.invoke("Stop")
-        self.assertFalse(keeper.get(self.d / "event"))
+        self.assertFalse(core.get(self.d / "event"))
 
     def test_replaced(self):
         self.prepare()
         self.invoke("PostInvocation")
-        p = self.p.parent / keeper.NOTE
+        p = self.p.parent / core.NOTE
         p.rename(self.p.parent / "other")
         p.symlink_to("other")
         self.assertFalse(chat.validated(self.p, 3)[0])
         self.invoke("Stop")
-        self.assertFalse(keeper.get(self.d / "event"))
+        self.assertFalse(core.get(self.d / "event"))
 
     def test_menu(self):
         m = b"/compact  Compact the conversation now  Select  Complete  \x1b[?25h"
@@ -211,26 +211,28 @@ class CliTests(unittest.TestCase):
         self.assertFalse(w.menu(b"/compact"))
 
     def test_legacy_terminal_can_complete_a_pending_handoff(self):
-        old_prompt = "[AGY-PREPARE B] 暂停当前请求，交接后由系统安排继续。" + keeper.LEGACY_PROMPT
+        old_prompt = "[AGY-PREPARE B] 暂停当前请求，交接后由系统安排继续。" + core.PROMPT.replace(
+            core.TAG, "[AGY-HANDOFF B]"
+        )
         self.prepare(old_prompt, "[AGY-HANDOFF B]\nGoal: CLI\nConstraints: 取消\nProgress: 待确认")
-        note = chat.record(keeper.read(self.p))
+        note = chat.record(core.read(self.p))
         self.assertEqual(note["mode"], "work")
-        keeper.atomic(self.p.parent / ".agy-handoff-b.json", note)
+        core.atomic(self.p.parent / ".agy-handoff-b.json", note)
         self.add("USER_INPUT", "USER_EXPLICIT", "/compact")
         self.add("CHECKPOINT", "SYSTEM")
         with tempfile.TemporaryDirectory(prefix="agy-b-", dir="/private/tmp") as old:
-            with patch.dict(os.environ, {h.RUN: "", h.LEGACY_RUN: old}):
-                keeper.atomic(Path(old) / "pending", dict(id=self.cid, step=3, ready=True))
-                self.assertIn(keeper.RESTORE, str(self.invoke("PreInvocation")))
+            with patch.dict(os.environ, {h.RUN: "", "AGY_INTERACTIVE_HANDOFF_B": old}):
+                core.atomic(Path(old) / "pending", dict(id=self.cid, step=3, ready=True))
+                self.assertIn(core.RESTORE, str(self.invoke("PreInvocation")))
                 self.assertFalse(self.invoke("PreInvocation"))
-                self.assertFalse(h.due(keeper.read(self.p)[:2], Path(old), self.cid))
+                self.assertFalse(h.due(core.read(self.p)[:2], Path(old), self.cid))
 
     def test_legacy_tag_is_not_a_reply_to_a_new_prompt(self):
         self.prepare(txt="[AGY-HANDOFF B]\nGoal: x\nConstraints: y\nProgress: z")
-        self.assertFalse(chat.record(keeper.read(self.p)))
+        self.assertFalse(chat.record(core.read(self.p)))
 
     def test_incomplete_response_blocks_stale_usage(self):
-        rows = keeper.read(self.p)
+        rows = core.read(self.p)
         rows.append(dict(rows[-1], status="RUNNING"))
         self.assertFalse(h.due(rows, self.d, self.cid))
 

@@ -12,9 +12,7 @@ hooks.json
 .ruff_cache/
 **/runtime/
 **/before/
-.agy-desktop-b*
-.agy-handoff-b*
-.agy-intent-keeper*
+.agy-*
 config.json
 *.screen
 *.events

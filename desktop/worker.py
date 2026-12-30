@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import base as h
-from base import chat, keeper
+from base import chat, core
 
 
 class Native:
@@ -38,7 +38,7 @@ class Native:
             c.request(
                 "POST",
                 "/exa.language_server_pb.LanguageServerService/" + method,
-                body=keeper.dump(payload).encode(),
+                body=core.dump(payload).encode(),
                 headers={
                     "Content-Type": "application/json",
                     "x-codeium-csrf-token": self.auth,
@@ -62,23 +62,23 @@ class Native:
         raise RuntimeError("native compact unavailable")
 
     def compact(self, cid, info):
-        if not keeper.ID.fullmatch(cid) or info.get("name") != "compact":
+        if not core.ID.fullmatch(cid) or info.get("name") != "compact":
             raise ValueError
         item = dict(item=dict(slashCommand=dict(info=info)))
         self._post("SendUserCascadeMessage", dict(cascadeId=cid, items=[item]))
 
 
 def dispatch(path, client):
-    job = keeper.get(path)
+    job = core.get(path)
     if not job or time.time() - job.get("time", 0) < 1.0:
         return
     cid = job.get("id", "")
-    if not keeper.ID.fullmatch(cid) or path.name != "job-" + cid:
+    if not core.ID.fullmatch(cid) or path.name != "job-" + cid:
         return
     p = chat.log_path(cid)
     idx = job.get("step")
     if h.state(p) != job or not h.recent(job, cid, idx, "queued", 18):
-        if keeper.get(path) == job:
+        if core.get(path) == job:
             path.unlink(missing_ok=True)
         return
     # The worker holds an exclusive process lock. Consume before dispatch; never retry a timeout.
@@ -92,11 +92,11 @@ def dispatch(path, client):
             return
         if not h.recent(job, cid, idx, "queued", 18) or not h.live():
             return
-        tail = keeper.read(p)
-        if chat.record(tail) != note or not keeper.MODEL.fullmatch(tail[-1].get("model", "")):
+        tail = core.read(p)
+        if chat.record(tail) != note or not core.MODEL.fullmatch(tail[-1].get("model", "")):
             return
         h.mark(p, cid, idx, "issued", mode=note["mode"])
-        if note != keeper.get(chat.note_path(p)) or chat.record(keeper.read(p)) != note:
+        if note != core.get(chat.note_path(p)) or chat.record(core.read(p)) != note:
             return
         client.compact(cid, info)
     except Exception as exc:
@@ -122,7 +122,7 @@ def loop(limit=None, check=None):
             if (d / "disabled").exists():
                 break
             if time.monotonic() - last > 4:
-                keeper.atomic(d / "heartbeat", dict(time=time.time()))
+                core.atomic(d / "heartbeat", dict(time=time.time()))
                 last = time.monotonic()
             for path in d.glob("job-*"):
                 if check and not check(path):

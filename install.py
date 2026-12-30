@@ -1,4 +1,4 @@
-"""Install the current Intent Keeper components into the user's Antigravity profile."""
+"""Install the current agy-smart-compact components into the user's Antigravity profile."""
 
 import argparse
 import hashlib
@@ -14,17 +14,16 @@ import time
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "recovery.py"
 NAME = "agy-task-recovery"
-CORE = HERE / "agy_intent_keeper.py"
-CLI = "agy-intent-keeper-cli"
-LEGACY_CLI = "agy-interactive-b"
+CORE = HERE / "agy_smart_compact.py"
+CLI = "agy-smart-compact-cli"
+OLD_CLI = ("agy-interactive-b", "agy-intent-keeper-cli")
 # Keep the registered sidecar ID stable to preserve its data and permissions.
 DESKTOP = "agy-desktop-handoff"
-# v0.2 disable kept these files but removed their hook registration. Only adopt
-# the exact published scripts when the original sidecar manifest is still present.
-V02_DESKTOP_SHA256 = {
-    "base.py": "87a44c5a6906f1f9b89ea3f65d601b2633ff588af2ea99997a178627a84c155c",
-    "desktop.py": "5ab134002202861591bbc717e83c00c47e4a9a9ef9295632d2e761cf8b1eba4a",
-    "worker.py": "925f773300f045f264bd3921dc57c59ef0fcdd92d2bb36d97127eda17bcf3996",
+# A disabled profile has no hook registration. Accept only a known manifest
+# and its matching set of three unchanged desktop scripts, in FILES order.
+PRIOR_DESKTOP = {
+    "Neon 任务交接": "9dacf0981faf768ec8bd7156be755088785da8045593b1fec79b6d1cce42b834",
+    "Intent Keeper · Neon 任务交接": "fc254fd9a2e610fc2b9f0365050804406eff6c6dc32750acb7a4b7eb9cfaf687",
 }
 FILES = {
     CLI: ("cli", ("handoff.py", "interactive.py", "enable.zsh")),
@@ -33,13 +32,35 @@ FILES = {
 PYTHON = "/usr/bin/python3" if sys.platform == "darwin" else sys.executable
 EVENTS = ("PreInvocation", "PostInvocation", "Stop")
 BLOCK = b"""
-# >>> agy-intent-keeper-cli >>>
-if [[ -o interactive && -r "$HOME/.gemini/config/hooks/agy-intent-keeper-cli/enable.zsh" ]]; then
-  source "$HOME/.gemini/config/hooks/agy-intent-keeper-cli/enable.zsh"
+# >>> agy-smart-compact-cli >>>
+if [[ -o interactive && -r "$HOME/.gemini/config/hooks/agy-smart-compact-cli/enable.zsh" ]]; then
+  source "$HOME/.gemini/config/hooks/agy-smart-compact-cli/enable.zsh"
 fi
-# <<< agy-intent-keeper-cli <<<
+# <<< agy-smart-compact-cli <<<
 """
-LEGACY_BLOCK = BLOCK.replace(CLI.encode(), LEGACY_CLI.encode())
+BLOCKS = {name: BLOCK.replace(CLI.encode(), name.encode()) for name in (CLI, *OLD_CLI)}
+
+
+def update_shell(shell, enable):
+    """Collapse managed blocks into a single current one and preserve all user edits."""
+    for name, block in BLOCKS.items():
+        start, end = b"# >>> " + name.encode(), b"# <<< " + name.encode()
+        if start in shell or end in shell:
+            if shell.count(block) != 1 or shell.count(start) != 1 or shell.count(end) != 1:
+                raise SystemExit("The managed zsh block was modified. Check ~/.zshrc.")
+    for block in BLOCKS.values():
+        shell = shell.replace(
+            block, BLOCK if enable and (block == BLOCK or BLOCK not in shell) else b""
+        )
+    return shell + BLOCK if enable and BLOCK not in shell else shell
+
+
+def known_desktop(desk, old_manifest):
+    expected = PRIOR_DESKTOP.get(old_manifest.get("display_name"))
+    if not expected:
+        return False
+    files = [read(desk / name) for name in FILES[DESKTOP][1]]
+    return None not in files and hashlib.sha256(b"\0".join(files)).hexdigest() == expected
 
 
 def encode(obj):
@@ -109,7 +130,7 @@ def sidecar(dest):
         "command": PYTHON,
         "args": ["-I", "-B", "-S", str(dest / "worker.py")],
         "restart_policy": "on-failure",
-        "display_name": "Intent Keeper · Neon 任务交接",
+        "display_name": "agy-smart-compact · Neon 任务交接",
         "description": "仅本机桌面 Neon 主会话的压缩交接。保留现有 CLI 和桌面 Hook。",
     }
 
@@ -174,9 +195,8 @@ def configure(root, action, target="both"):
     if not isinstance(sidecars, dict) or not isinstance(sidecars.get(DESKTOP, {}), dict):
         raise SystemExit("Unexpected desktop sidecar configuration")
     spec = sidecar(desk)
-    legacy_spec = dict(spec, display_name="Neon 任务交接")
-    legacy_cli = entry(folder / LEGACY_CLI / "handoff.py")
     old_spec = read(launcher) if want_desktop else None
+    manifest = decode(old_spec, launcher)
     raw_rc = read(rc) if want_cli else None
     shell = raw_rc or b""
 
@@ -200,7 +220,7 @@ def configure(root, action, target="both"):
                 "source matches:",
                 matches(DESKTOP),
                 "managed sidecar:",
-                decode(old_spec, launcher) == spec,
+                manifest == spec,
                 "enabled:",
                 sidecars.get(DESKTOP, {}).get("enabled") is True,
                 "heartbeat:",
@@ -209,16 +229,16 @@ def configure(root, action, target="both"):
         if want_cli:
             print(
                 "CLI registered:",
-                hooks.get(CLI) == entries[CLI] or hooks.get(LEGACY_CLI) == legacy_cli,
+                hooks.get(CLI) == entries[CLI],
                 "source matches:",
                 matches(CLI),
                 "zsh:",
-                BLOCK in shell or LEGACY_BLOCK in shell,
+                BLOCK in shell,
                 "prerequisites:",
                 cli_check(home),
             )
-            if LEGACY_CLI in hooks or LEGACY_BLOCK in shell:
-                print("CLI v0.2 detected. Run enable --target cli to migrate.")
+            if any(key in hooks or BLOCKS[key] in shell for key in OLD_CLI):
+                print("Previous CLI detected. Run enable --target cli to migrate.")
         return
 
     enable = action == "enable"
@@ -234,18 +254,15 @@ def configure(root, action, target="both"):
             raise SystemExit(f"Different hook already uses {key}")
 
     if want_cli:
-        if LEGACY_CLI in hooks and hooks[LEGACY_CLI] != legacy_cli:
-            raise SystemExit(f"Different hook already uses {LEGACY_CLI}")
-        for key, block in ((CLI, BLOCK), (LEGACY_CLI, LEGACY_BLOCK)):
-            start, end = b"# >>> " + key.encode(), b"# <<< " + key.encode()
-            if start in shell or end in shell:
-                if shell.count(block) != 1 or shell.count(start) != 1 or shell.count(end) != 1:
-                    raise SystemExit("The managed zsh block was modified. Check ~/.zshrc.")
-
+        for key in OLD_CLI:
+            if key in hooks and hooks.pop(key) != entry(folder / key / "handoff.py"):
+                raise SystemExit(f"Different hook already uses {key}")
+        updated = update_shell(shell, enable)
     if want_desktop:
-        if old_spec is not None and decode(old_spec, launcher) not in (
-            spec,
-            legacy_spec,
+        if (
+            old_spec is not None
+            and manifest != spec
+            and not any(manifest == dict(spec, display_name=name) for name in PRIOR_DESKTOP)
         ):
             raise SystemExit("Different desktop sidecar already installed")
         if old_spec is None and DESKTOP in sidecars and DESKTOP not in hooks:
@@ -264,11 +281,12 @@ def configure(root, action, target="both"):
         if (
             previous is not None
             and previous != data
-            and not previous.startswith(b'"""Intent Keeper handoff protocol ')
+            and not previous.startswith(b'"""agy-smart-compact handoff protocol ')
         ):
             raise SystemExit(f"Unrecognized file already exists: {core}")
         plan(core, previous, data)
         scripts = [(NAME, SOURCE, dest)]
+        recover_disabled = want_desktop and DESKTOP not in hooks and known_desktop(desk, manifest)
         for key in selected:
             subdir, names = FILES[key]
             scripts.extend((key, HERE / subdir / name, folder / key / name) for name in names)
@@ -277,11 +295,7 @@ def configure(root, action, target="both"):
             if src.suffix == ".py":
                 compile(data, str(out), "exec")
             if previous is not None and previous != data and key not in hooks:
-                if not (
-                    key == DESKTOP
-                    and decode(old_spec, launcher) == legacy_spec
-                    and hashlib.sha256(previous).hexdigest() == V02_DESKTOP_SHA256.get(src.name)
-                ):
+                if key != DESKTOP or not recover_disabled:
                     raise SystemExit(f"Unregistered file already exists: {out}")
             plan(out, previous, data)
         for key in [NAME, *selected]:
@@ -289,27 +303,19 @@ def configure(root, action, target="both"):
     else:
         for key in selected:
             hooks.pop(key, None)
-        if DESKTOP not in hooks and CLI not in hooks and (want_cli or LEGACY_CLI not in hooks):
+        if not hooks.keys() & {DESKTOP, CLI, *OLD_CLI}:
             hooks.pop(NAME, None)
 
     if want_desktop and (enable or old_spec is not None):
-        if enable and (old_spec is None or decode(old_spec, launcher) == legacy_spec):
+        if enable and manifest != spec:
             plan(launcher, old_spec, encode(spec))
         if enable and (runtime / "disabled").exists():
             raise SystemExit("An earlier installation is locked. Check its runtime/disabled flag.")
         if sidecars.get(DESKTOP, {}).get("enabled") is not enable:
             config.setdefault("sidecars", {}).setdefault(DESKTOP, {})["enabled"] = enable
             plan(app, original_app, encode(config))
-    if want_cli:
-        # Replace only the managed v0.2 block. Keep its position and any surrounding edits.
-        hooks.pop(LEGACY_CLI, None)
-        updated = shell.replace(LEGACY_BLOCK, BLOCK if enable and BLOCK not in shell else b"")
-        if enable and BLOCK not in updated:
-            updated += BLOCK
-        if not enable:
-            updated = updated.replace(BLOCK, b"")
-        if updated != shell:
-            plan(rc, raw_rc, updated)
+    if want_cli and updated != shell:
+        plan(rc, raw_rc, updated)
     if hooks != decode(raw, cfg):
         plan(cfg, raw, encode(hooks))
     apply(changes)

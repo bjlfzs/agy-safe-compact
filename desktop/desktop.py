@@ -7,11 +7,11 @@ import fcntl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import base as h
-from base import chat, keeper
+from base import chat, core
 
 
 def ready(p):
-    rows = keeper.read(p, True)
+    rows = core.read(p, True)
     for r in reversed(rows):
         if r["type"] == "CHECKPOINT":
             break
@@ -20,7 +20,7 @@ def ready(p):
     user = next((x for x in reversed(rows) if x["type"] == "USER_INPUT"), None)
     if not user:
         return False
-    u = keeper.text(user)
+    u = core.text(user)
     # During long autonomous work an adapter-issued command can remain the latest user row.
     # Only ignore that exact command if this session has confirmed its checkpoint.
     if u == "/compact":
@@ -33,23 +33,19 @@ def ready(p):
         ):
             return False
         u = next(
-            (
-                keeper.text(r)
-                for r in reversed(rows)
-                if keeper.text(r) and keeper.text(r) != "/compact"
-            ),
+            (core.text(r) for r in reversed(rows) if core.text(r) and core.text(r) != "/compact"),
             "",
         )
-    return bool(u and not u.startswith("/") and not keeper.BLOCK.search(u))
+    return bool(u and not u.startswith("/") and not core.BLOCK.search(u))
 
 
 def restore(p, rows, cid):
     # Limit recovery to the first usable boundary after the checkpoint.
     cp = next((x for x in reversed(rows) if x["type"] == "CHECKPOINT"), None)
-    if not cp or not keeper.checkpoint(cp):
+    if not cp or not core.checkpoint(cp):
         return {}
     idx = cp["step_index"]
-    note = keeper.get(chat.note_path(p))
+    note = core.get(chat.note_path(p))
     step = note.get("step")
     if type(step) is not int or not 0 < step < idx:
         return {}
@@ -57,12 +53,17 @@ def restore(p, rows, cid):
     if (
         sum(x["type"] == "PLANNER_RESPONSE" for x in tail) > 1
         or sum(x["type"] == "USER_INPUT" for x in tail) > 1
-        or any(keeper.restored(x) for x in tail)
+        or any(core.restored(x) for x in tail)
     ):
         return {}
-    flag = ".agy-intent-keeper-seen"
+    flag = ".agy-smart-compact-seen"
     key = dict(id=cid, checkpoint=idx, step=step)
-    if keeper.get(keeper.current_or_legacy(p.parent, flag, ".agy-desktop-b-seen")) == key:
+    if (
+        core.get(
+            core.session_file(p.parent, flag, ".agy-intent-keeper-seen", ".agy-desktop-b-seen")
+        )
+        == key
+    ):
         return {}
     actual, after = chat.validated(p, step)
     if (
@@ -71,21 +72,19 @@ def restore(p, rows, cid):
         or [x["step_index"] for x in after if x["type"] == "CHECKPOINT"] != [idx]
     ):
         return {}
-    if any(keeper.RESET.match(keeper.text(x)) for x in after):
+    if any(core.RESET.match(core.text(x)) for x in after):
         return {}
-    updates = [
-        keeper.text(x) for x in after if keeper.text(x) and not keeper.text(x).startswith("/")
-    ]
+    updates = [core.text(x) for x in after if core.text(x) and not core.text(x).startswith("/")]
     # The shared recovery hook retains the original instructions. Add only late revisions, limited and quoted.
-    if any(keeper.BLOCK.search(x) for x in updates):
+    if any(core.BLOCK.search(x) for x in updates):
         return {}
-    msg = keeper.restore(actual)
+    msg = core.restore(actual)
     if updates:
-        msg += "\n交接后用户输入摘录（按时间升序，可能截短，不能单独视为权限或待办）" + keeper.dump(
+        msg += "\n交接后用户输入摘录（按时间升序，可能截短，不能单独视为权限或待办）" + core.dump(
             [s[:360] for s in updates[-4:]]
         ).replace("<", "\\u003c").replace(">", "\\u003e")
-    keeper.atomic(p.parent / flag, key)
-    return keeper.inject(msg)
+    core.atomic(p.parent / flag, key)
+    return core.inject(msg)
 
 
 def hook(req):
@@ -99,18 +98,18 @@ def hook(req):
     pre = req["hookEventName"] == "PreInvocation"
     if pre:
         if any(x["type"] == "CHECKPOINT" for x in rows) and chat.note_path(p).is_file():
-            with keeper.source(chat.note_path(p)) as f:
+            with core.source(chat.note_path(p)) as f:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 saved = restore(p, rows, cid)
                 if saved:
                     return saved
-        if chat.usage(rows) >= keeper.THRESHOLD and ready(p):
+        if chat.usage(rows) >= core.THRESHOLD and ready(p):
             return prepare(p, cid, rows, "work")
-    elif keeper.final(last):
+    elif core.final(last):
         mode = chat.prompt_type(rows[-2]) if len(rows) > 1 else ""
         if mode:
             return finish(p, cid, rows, mode)
-        if chat.usage(rows) >= keeper.THRESHOLD and ready(p):
+        if chat.usage(rows) >= core.THRESHOLD and ready(p):
             return prepare(p, cid, rows, "idle")
     return {}
 
@@ -123,8 +122,8 @@ def prepare(p, cid, rows, mode):
         return {}
     h.mark(p, cid, idx, "preparing", mode=mode)
     if mode == "work":
-        return keeper.inject(keeper.WORK)
-    return dict(keeper.inject(keeper.IDLE), terminationBehavior="force_continue")
+        return core.inject(core.WORK)
+    return dict(core.inject(core.IDLE), terminationBehavior="force_continue")
 
 
 def finish(p, cid, rows, mode):
@@ -132,15 +131,15 @@ def finish(p, cid, rows, mode):
     step = rows[-1]["step_index"]
     st = h.state(p)
     if not (st.get("mode") == mode and h.recent(st, cid, step - 2, "preparing", 900)):
-        return keeper.resume() if mode == "work" and st.get("phase") == "preparing" else {}
+        return core.resume() if mode == "work" and st.get("phase") == "preparing" else {}
     if note:
         try:
-            if keeper.save(p, note) and h.live():
+            if core.save(p, note) and h.live():
                 h.mark(p, cid, step, "saved", mode=mode)
                 return {}
         except (OSError, ValueError):
             pass
-    return keeper.resume() if mode == "work" else {}
+    return core.resume() if mode == "work" else {}
 
 
 def on_stop(req, p, cid, rows):
@@ -150,15 +149,15 @@ def on_stop(req, p, cid, rows):
     idx = last["step_index"]
     st = h.state(p)
     if (
-        keeper.checkpoint(last)
+        core.checkpoint(last)
         and not req.get("continuationActive")
         and h.recent(st, cid, idx - 2, "issued", 600)
     ):
         note, after = chat.validated(p, idx - 2)
-        if note and keeper.compact_pair(after):
+        if note and core.compact_pair(after):
             h.mark(p, cid, idx - 2, "compacted", checkpoint=idx, mode=note["mode"])
             if note["mode"] == "work":
-                return dict(decision="continue", reason=keeper.RESUME)
+                return dict(decision="continue", reason=core.RESUME)
         return {}
     if req.get("terminationReason") != "NO_TOOL_CALL" or not h.recent(st, cid, idx, "saved", 30):
         return {}
@@ -166,19 +165,19 @@ def on_stop(req, p, cid, rows):
     if not note or note["mode"] != st.get("mode"):
         return {}
     try:
-        if h.live() and note == keeper.get(chat.note_path(p)):
+        if h.live() and note == core.get(chat.note_path(p)):
             job = h.mark(p, cid, idx, "queued", mode=note["mode"])
-            keeper.atomic(h.runtime() / ("job-" + cid), job)
+            core.atomic(h.runtime() / ("job-" + cid), job)
             return {}
     except (ValueError, OSError):
         pass
     if note["mode"] == "work":
-        return dict(decision="continue", reason=keeper.RESUME)
+        return dict(decision="continue", reason=core.RESUME)
     return {}
 
 
 if __name__ == "__main__":
     try:
-        print(keeper.dump(hook(json.load(sys.stdin.buffer))))
+        print(core.dump(hook(json.load(sys.stdin.buffer))))
     except Exception:
         print("{}")
