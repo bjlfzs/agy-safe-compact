@@ -1,49 +1,57 @@
-# Verification for v0.1
+# Verifying agy Intent Keeper v0.2
 
-These checks separate what the hook retained from what the model answered. All examples use synthetic tasks. This repository contains no live transcripts.
+[English guide](README.md) · [中文使用说明](README.zh-CN.md)
 
-## Offline regression
+A good final answer alone cannot show whether a hook ran. Inspect the event order, then check the answer against a list of requirements written before the test.
 
-Run from this directory with Python on macOS.
+## Offline checks
+
+Run from the checkout or the extracted release directory on macOS.
 
 ```sh
-/usr/bin/python3 -B -m unittest -v
-/usr/bin/python3 -B -m unittest -v test_intent
+/usr/bin/python3 -B -m unittest -q
 ```
 
-36 tests passed on macOS with system Python 3.9.6, including 10 focused on intent retention. The tests use temporary directories and synthetic event streams. They require no model account.
+The tests use synthetic transcripts and temporary profiles. They require no model account. Run individual groups to isolate problems.
 
-| Input pattern | Check |
+| Test group | What it checks |
 | --- | --- |
-| A cancellation followed by 47 simple prompts | Keep the original request, cancellation and final prompt. Count the other 46 as folded. |
-| A cancellation followed by 90 different progress questions | Keep the cancellation even though it has fallen outside the recent window. |
-| Cancellation, reinstatement and many later edits | Preserve order and distinguish likely edits from ordinary progress messages. |
-| A plan predating a user change | Flag the plan for review and retain the reported status as history. |
-| Very long Unicode messages with a correction in the middle | Keep excerpts around the matched correction within the byte budget. |
-| More corrections than available space | Prefer recent changes and disclose omissions. |
-| Six simultaneous calls for the same checkpoint | Return one recovery message. |
+| `test_install` | One or both clients, migration of an existing recovery hook, configuration conflicts, rollback on write failure, and preservation of unrelated hooks and later edits |
+| `test_desktop` | Threshold boundaries, save failures, changed notes, activity during the idle delay, timeouts, duplicate requests, rearming in long tasks and one-time recovery |
+| `test_cli` | Token and percentage thresholds, stale status updates, draft input, menu recognition, failed saves and checkpoint correlation |
+| `test_recovery`, `test_delayed`, `test_intent` | Original instructions, revisions and cancellations, old plans, delayed checkpoints, filtering and isolation |
 
-## Live CLI check with 47 follow-ups
+## Live desktop checks
 
-Environment: agy CLI 1.6.4, Gemini 4 Neon Low, macOS. The session used synthetic exhibit cards.
+The adapter was exercised with Antigravity App 2.43.1 and Gemini 4 Neon XHigh on macOS in one isolated test conversation. The checks used synthetic requirements. The threshold test added generated inventory rows as context. Its purpose was to test the trigger, not to simulate hundreds of independent development decisions.
 
-1. Ask the model to record a plan with green bamboo complete, egret and red maple pending. Use print code MK93.
-2. Cancel egret, add cedar and change the code to KW72. Deliberately leave the old plan in place.
-3. Send 47 separate “continue” messages. Have the model simply acknowledge each one.
-4. Send a bare `/compact`. Then ask only for remaining cards and the final code, without repeating the changes.
+| Scenario | Observed sequence | Outcome |
+| --- | --- | --- |
+| Unanswered request, test threshold lowered to 24,200 | Handoff at step 57, native command 58, checkpoint 59, recovery 61, answer 63 | Neon resumed without a user message. It retained a new color, a cancellation, a partially reinstated label and an outstanding manual check. |
+| Completed turn, default threshold 409,600 | No trigger at 176,977 or 328,079 input tokens. At 417,656 the hook requested a handoff. Handoff 97, native command 98, checkpoint 99, next normal input 100, recovery 101, answer 103. | First post-checkpoint model input was 25,678 tokens. The answer retained the identifier, amber primary rack, cancelled secondary rack, label restored only on the primary rack, and pending inventory recount. |
+| Simulated handoff write failure, lowered threshold | The test wrapper raised a write error for the new note. The previous note stayed in place. | No new compact command or checkpoint. Neon answered the current request. |
 
-At the checkpoint, a replay of the previous first-plus-47 selection omitted the revision. Replaying the same prefix with v0.1 kept the revision and flagged the old plan. The native summary also contained the correction.
+In both successful cases there was one native command and one checkpoint. Recovery preceded the first subsequent model response. The desktop handler checked the saved note against the conversation and the worker checked again before dispatch. The regular history recovery hook also ran. These observations do not isolate the effect of the note on answer quality.
 
-On the actual next prompt the installed hook folded all 47 nudges. It injected the history once, before the model replied. The answer contained red maple, cedar and KW72. It did not include egret, the completed card or the old code.
+## Live interactive CLI checks
 
-This demonstrates recovery on that transcript. The old and new selectors were compared offline. The live answer alone cannot establish a gain in accuracy.
+On macOS with agy CLI 1.6.5 and Gemini 4 Neon Medium, an isolated pseudo-terminal ran the normal interactive interface. The tests used synthetic input, including dense numbers and plain text.
 
-## Live automatic compaction
+| Scenario | Observation |
+| --- | --- |
+| Input count reached the threshold first | Handoff requested after 416,156 input tokens including cache reads. One native command. First subsequent model input was 19,792 tokens. |
+| CLI estimate reached the threshold first | No trigger at 79.47%. Trigger at 83.24%. The status line briefly retained the old reading after compaction. A regression check verifies it must drop below 80% before the percentage can fire again. |
+| Unsubmitted draft during work, lowered threshold | The adapter did not submit the draft or compact. The original task completed. |
 
-A second CLI session started with three exhibition cards, one already completed. A revision replaced a pending card and changed the print code. The agent read three generated 420-line files in sequence, updated the plan, and reported the remaining cards. This test lowered the compaction threshold to 39,000 for the test process only.
+A read-only file was rechecked after resumption. Inspect receipts before repeating operations that change external state.
 
-The system created a checkpoint at step 12. The model called `update_steps` at step 13 and received its result at 14. The hook inserted the task, revision and updated plan at 15. The response at 16 included the two expected cards and the revised code QS62, with no additional user prompt. The first tool call after compaction preceded the injection.
+## Check your installation
 
-## Coverage limits
+Run `/usr/bin/python3 -I -B install.py status` from the checkout. Registration and a current desktop heartbeat establish that the components are present. For a live check, use a disposable chat with no sensitive data. A manual `/compact` skips the automatic threshold test.
 
-These are individual examples, not an estimate of long-task success rates. Desktop testing used replayed event data in isolated directory layouts. No desktop GUI run is claimed. The hook depends on the host's log structure and invocation timing, so recheck both after client upgrades.
+1. Record a goal, a cancellation, a partial reinstatement and one item awaiting confirmation. Work in the same chat until the threshold is crossed.
+2. Check the local transcript for the model's `[AGY-HANDOFF B]` record, a `/compact` input and a completed `CHECKPOINT`. An ordinary model reply summarizing the chat is insufficient.
+3. For interrupted work, watch for automatic continuation. For a completed turn, send a normal follow-up without restating the details.
+4. Find `[AGY-HANDOFF-RESTORE B]` in a system message, and compare the next answer to your list. A separate `[AGY-TASK-RESTORE v1 …]` marker identifies the shared history hook.
+
+The live checks used isolated installations of the adapters. Packaging, combined installation and removal were tested offline. Client updates can change log formats, menus, and local command handling. These are functional checks, not a controlled measurement of long-task success rates. The repository contains no live transcripts.

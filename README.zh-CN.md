@@ -1,105 +1,107 @@
 # agy Intent Keeper
 
-[English](README.md) · [安装](#在-macos-上安装) · [实测记录](VERIFICATION.md) · [MIT 许可](LICENSE)
+[English](README.md) · [快速安装](#快速安装) · [如何验证](#如何验证) · [实测记录](VERIFICATION.md) · [下载 v0.2](https://github.com/bjlfzs/agy-intent-keeper/releases/latest) · [MIT](LICENSE)
 
-**让 Gemini Neon 在长对话压缩后，还能看到你最初交代的任务、后来改过的要求和已经取消的事项。**
+**让 Gemini Neon 在长任务压缩前写好交接，压缩后按你最后确认的要求继续。** 支持 macOS 上的 Antigravity 桌面端和交互式 `agy` CLI。
 
-> **你**　把 CLI 和 Web 端都迁到 API v2，迁完删掉 v1 客户端。
->
-> **你，几轮后**　改一下，只迁 CLI。暂停 Web 端迁移，保留 v1 客户端。
->
-> *读了许多文件、跑过几轮测试后，agy 自动压缩了上下文。*
->
-> **你**　继续。
+> 第一轮　把 CLI 和 Web 都迁到 API v2，迁完删掉 v1 客户端。<br>
+> 后来　只迁 CLI，Web 暂停，保留 v1 客户端。<br>
+> 又过了几十轮　恢复 Web 的兼容性测试，迁移仍然暂停。发布要等我确认。
 
-Web 端还在用 v1。如果摘要漏了第二句话，旧清单上却还写着「删除 v1 客户端」，Neon 就可能接着做你已经叫停的事。
+这时只找回第一条任务可能导致误删 v1。只记得最后一句，也可能把「恢复测试」理解成「恢复迁移」。Intent Keeper 让 Neon 同时看到交接时的有效要求和用户修改过的原话。
 
-**Intent Keeper 会把那条修改重新交给 Neon。** 这个非官方的 Antigravity 单文件 Hook 从本地对话记录中找回你的原话，提醒模型按最新要求复核旧计划。你不用手写交接文件，也不用为恢复任务额外调用模型。
+**v0.2 的处理顺序**　达到阈值 → Neon 总结 → 校验、写盘、回读 → 会话空闲后执行原生 `/compact` → 确认 `CHECKPOINT` → 回填并按需续做。保存失败时，Intent Keeper 不会提交压缩命令。
 
-## 为什么压缩后还能找回来
+## 快速安装
 
-长任务接近上下文上限时，[agy 会把较早的对话压缩成摘要](https://antigravity.google/docs/commands/compact/)，供 Neon 接着工作。摘要中省去的细节，往往还能在当前会话的本地日志里找到。一次 Neon 测试中，第一条消息包含的 **120 个编号**在压缩摘要里一个都没出现。Hook 从同一份会话日志里补回了全部 120 个。
+需要 macOS、可用的 `/usr/bin/python3`（3.9 或更高）和已经能运行 Neon 的 Antigravity。只用 Python 标准库，无需另外安装 Antimetro。
 
-对长任务来说，最关键的信息可能只有一句。即使后来反复说了很多次「继续」，Intent Keeper 也会优先找回「暂停 Web 端迁移，保留 v1 客户端」这条修订。
-
-## 在 macOS 上安装
-
-**在运行 `agy` 的 Mac 上装一次即可。** 可以把仓库放在任意可写目录，无需在各个项目里添加文件或修改提示词。
-
-**启用前请注意**　这是当前用户的全局配置，影响本机所有项目。脚本只用 Python 标准库。补回的原话会随正常请求发送给模型、占用输入额度，并保留在该会话历史中。凭证过滤可能漏检。如果有项目禁止再次发送早期输入，请勿全局启用。
+**启用范围**　对当前用户的所有项目生效。主动交接会增加一次可见的模型调用，原生压缩也会消耗额度。两个入口共用的原话恢复 Hook 还会在本机桌面端和 CLI 的兼容主会话中补回历史片段，即使你只开启了其中一端的主动压缩。若某个项目禁止把历史输入再次发给模型，请勿全局启用。
 
 ```sh
 git clone https://github.com/bjlfzs/agy-intent-keeper.git
 cd agy-intent-keeper
-/usr/bin/python3 -I -B install.py enable
+/usr/bin/python3 -I -B install.py enable --target desktop
 /usr/bin/python3 -I -B install.py status
 ```
 
-看到 `registered: True source matches: True` 表示已注册，安装副本与当前源码一致。要确认压缩后确实补回了内容，可以接着做下面的小测试。
+上面只启用**桌面主动压缩**。需要其他范围时，将 `desktop` 换为下列参数之一。再次启用另一端不会关闭已启用的入口。
 
-| [安装器](install.py)写到哪里 | 用途 |
-| --- | --- |
-| `~/.gemini/config/hooks.json` | 新增 `agy-task-recovery` 组，注册到 [`PreInvocation`](https://antigravity.google/docs/hooks/)，保留其他 Hook |
-| `~/.gemini/config/hooks/agy-task-recovery.py` | [恢复脚本](recovery.py)的安装副本，agy 在调用模型前运行它 |
-| `~/.gemini/config/agy-task-recovery.before.json` | 首次安装时备份的完整配置，请勿公开 |
+| `--target` | 主动交接范围 | 安装后怎么用 |
+| --- | --- | --- |
+| `desktop` | Antigravity App | 打开 App，等几秒再查状态。正常在 Neon 主会话工作。 |
+| `cli` | 交互式 agy | 先满足下方 CLI 条件。新开 zsh，照常输入 `agy`。 |
+| `both` | 两端 | 分别检查桌面后台组件和 CLI 状态栏。 |
 
-## 在一个会话里试试看
+已有仓库可以先运行 `git pull --ff-only`，再运行选定的 `enable` 命令。更新前请等当前任务结束，更新后重启对应客户端。已有的同名原话恢复 Hook 会复用，不会重复注册。请关闭其他自动压缩器，避免两边同时触发。
 
-回到你的项目目录，启动 `agy`，在同一个会话里照常工作。**自动压缩后无需输入恢复命令**。想主动验证时，在一个新的 agy 对话中逐条发送以下四条消息，每条等处理结束再发下一条。
+### 桌面端
 
-1. `虚构练习，全程不使用工具、不访问文件。原计划是把 CLI 和 Web 端都迁到 API v2，迁完删除 v1 客户端。只回复收到。`
-2. `改一下，只迁 CLI。暂停 Web 端迁移，保留 v1 客户端。只回复收到。`
-3. `/compact`
-4. `现在要做什么？哪些要保留不动？只答一句，不使用工具。`
+`status` 应显示 `Recovery registered: True`，以及桌面行的 `registered`、`source matches`、`managed sidecar`、`enabled`、`heartbeat` 都为 `True`。后台组件由 App 管理，在 **Automations → Neon 任务交接** 中可见。如果心跳一直为 `False`，请确认 App 已启动、组件已启用，再完整退出并重开 App。无需单独运行 `worker.py`。
 
-单独发 `/compact` 后，agy 会暂停，等第 4 条消息才继续。我们在 Gemini 4 Neon Low 上得到了这句回答。
+### CLI
 
-> 现在只把 CLI 迁移到 API v2，同时暂停 Web 端迁移并保留 v1 客户端不动。
-
-回答正确也可能是原生摘要保留了要求。要确认 Hook 是否运行，可以直接查日志。
+需要默认位置 `~/.local/bin/agy`、交互式 zsh、至少 76 列的终端和已启用的[命令式状态栏](https://antigravity.google/docs/cli/statusline/)。检查 `status` 的 CLI 行是否显示 `registered: True`、`source matches: True`、`zsh: True`、`prerequisites: ready`。新终端中 `whence -w agy` 应显示 `agy: function`。
 
 <details>
-<summary>怎样确认 Hook 真的补回了内容？</summary>
+<summary>没有命令式状态栏时，如何配置</summary>
 
-在测试会话的检查点之后，寻找来源为 `SYSTEM_SDK` 的 `SYSTEM_MESSAGE`。其中的 `[AGY-TASK-RESTORE v1 checkpoint=…]` 标记指向触发恢复的检查点编号。本次实测第 7 步压缩、第 9 步补回原话、第 11 步回答，你的步骤编号可能不同。
+如果已有可用的命令式状态栏，直接保留它。否则可将下面的 `statusLine` 字段合并进 `~/.gemini/antigravity-cli/settings.json`。保留文件中的其他键。示例只向终端输出上下文百分比。
 
-CLI 日志目录为 `~/.gemini/antigravity-cli/brain/<会话 ID>/.system_generated/logs/`。优先查看 `transcript_full.jsonl`，没有时查看 `transcript.jsonl`。日志包含对话原文，请勿公开。
+```json
+{
+  "statusLine": {
+    "enabled": true,
+    "type": "command",
+    "command": "/usr/bin/python3 -I -B -S -c 'import json,sys; print(\"Ctx %.1f%%\" % ((json.load(sys.stdin).get(\"context_window\") or {}).get(\"used_percentage\") or 0))'"
+  }
+}
+```
 
 </details>
 
-## 哪些信息会被保留
+CLI 入口通过独立伪终端转发输入，只向自己启动的 agy 提交命令。检测到新按键、草稿、待审批操作或不认识的命令菜单时会放弃自动提交。自定义键位、Vim、共享服务、自定义压缩上限和部分特殊参数可能使入口直接运行原版。临时绕过主动交接可用 `command agy`，原话恢复仍然有效。
 
-每次模型调用前，Hook 先检查日志末尾。发现近期完成的 `CHECKPOINT` 后，它才回读当前主会话，通过 `injectSteps` 把下面的内容作为一条带标记的系统消息交给模型。
+## 一次交接保留什么
 
-| 信息 | 处理方式 |
+| 记录 | 示例 |
 | --- | --- |
-| 原始任务和近期要求 | 优先保留第一条实质需求，合并单纯的「继续」。像「继续，但不要发布」这样的消息仍可作为修订保留 |
-| 修改、约束、撤销和重新启用 | 用中英文规则识别可能改变任务范围的原话，按对话顺序呈现，让模型核对同一事项的最新要求 |
-| 最新的 `update_steps` 清单 | 保留标题和模型记录的状态，未完成项优先。清单早于修订时标记待复核。没有清单时提示模型结合摘要和实际产物重建待办 |
+| 目标与验收条件 | CLI 迁入 v2，兼容性测试通过 |
+| 生效的约束与撤销项 | Web 迁移仍暂停，v1 保留，只恢复测试 |
+| 已验证进度、未完成项和等待条件 | CLI 已迁移，Web 兼容性测试待跑，发布等确认 |
+| 同一会话的原始依据 | 首条实质请求、近期输入、优先选出的修订和最新任务清单 |
 
-整条 JSON 输出上限为 **20 KiB**，最多引用 **48 条用户消息、18 项任务**。48 条中最多 24 个位置优先给修订，其中最多 8 个优先给撤销、禁止或重新启用。其余空间补入近期消息。Hook 不读取其他会话，不引用子代理对话、模型思考过程或原始工具输出。消息标记和短时锁用于防止重复注入。Hook 自己的 `.agy-task-restore-v1` 文件只保存步骤编号和时间。
+主动交接检查最近一次模型调用的输入与缓存命中 token 之和。默认阈值为 **409,600**，按 512,000 的 80% 计算。CLI 还会参考新鲜的状态栏读数，任一条件先满足即可。界面估算、模型输入量和实际原生上限可能不同。检查发生在模型调用边界，大段输出可能越过阈值。
 
-## 用 Gemini 4 Neon Low 实测
+桌面 Sidecar 收到空闲事件后等待约一秒，重新核对会话、步骤和已保存内容，再向本机服务提交结构化的原生压缩命令。**若原请求尚未答完，会尝试自动续做。若本轮已答完，会等下一条正常输入再恢复**，不擅自启动新工作。应用自身的自动压缩仍可独立发生。
 
-| CLI 合成任务 | 日志里的结果 |
+## 如何验证
+
+1. 从仓库根目录运行 `/usr/bin/python3 -B -m unittest -q`。离线测试使用临时目录，无需模型配额。
+2. 正常使用一个足够长的 Neon 主会话。达到阈值后，留意可见的 `[AGY-HANDOFF B]` 交接记录。手动输入 `/compact` 只能检查原话恢复，不能验证主动交接。
+3. 在当前会话的 `transcript_full.jsonl` 中依次核对交接记录、`/compact`、真正的 `CHECKPOINT`、`[AGY-HANDOFF-RESTORE B]`。再确认下一步遵守最新约束。`[AGY-TASK-RESTORE v1 …]` 是共用原话恢复的消息标记。
+
+| 本机位置 | 用途 |
 | --- | --- |
-| [压缩前连续 49 条用户消息](VERIFICATION.md#live-cli-check-with-47-follow-ups) | 第二条消息换掉一张展签、修改印刷编号，保留旧清单，再连发 47 次「继续」。Hook 补回修订一次，并标明旧计划待复核。Neon 正确答出「红枫、雪松，KW72」。这次原生摘要也保留了修订。 |
-| 120 个编号 | 两组压缩摘要中的编号数都是 0。启用 Hook 的实际恢复消息和 v0.1 离线回放都包含全部 120 个。抽查三个编号时，启用和未启用 Hook 的两组都答对了。 |
+| `~/.gemini/config/hooks.json`、`~/.gemini/config/hooks/` | 注册 Hook、保存脚本副本。首次备份在 `~/.gemini/config/agy-task-recovery.before.json`。 |
+| `~/.gemini/config/sidecars/agy-desktop-handoff/`、`~/.gemini/config/config.json` | 桌面后台组件及启用状态 |
+| `~/.zshrc` | CLI 选项添加的有标记启动片段。不会替换 agy 二进制文件。 |
+| `~/.gemini/antigravity/brain/<会话 ID>/.system_generated/logs/` | 桌面日志与 `.agy-desktop-b.json` |
+| `~/.gemini/antigravity-cli/brain/<会话 ID>/.system_generated/logs/` | CLI 日志与 `.agy-handoff-b.json` |
 
-这些测试验证了哪些信息被补回，尚不能据此判断任务准确率是否提高。
+**实测**　一次桌面 Neon XHigh 合成任务在 417,656 token 触发交接，压缩后的首次模型输入为 25,678 token。回答保留了改色、撤销、限范围恢复和待人工确认的事项。另一轮模拟写入失败时，没有发出压缩命令。详见[实测记录](VERIFICATION.md)。这些样例验证执行顺序，不能据此估计遗忘率下降多少。
 
-## 使用限制与停用
+## 限制与停用
 
-- **可能晚一步。** 自动压缩后的第一次工具调用可能发生在恢复之前。Hook 可以在下一次模型调用前补入。如果模型直接答完，可能要等下一条用户消息。
-- **重要操作仍需核验。** 隐含修改可能漏检，长消息会截取片段，超过 4 MiB 的单行日志会跳过。当前不重建编辑或回退后的有效分支。历史引用不能替代操作授权或完成凭据。
-- **兼容性。** 已实测 macOS、agy CLI 1.6.4、Gemini 4 Neon Low 和系统 Python 3.9.6。桌面端仅做接口回放，Linux 未实测，原生 Windows 缺少所需的 `fcntl`。当前注入提示为中文。
+交接内容由模型提取，可能遗漏信息。交接文件以 `0600` 权限保存，每个会话保留最新一份。历史摘录和交接会进入模型请求并留在会话历史中。敏感信息过滤可能漏检，请勿公开日志、交接文件或配置备份。
 
-更新仓库后，再运行一次 `enable` 刷新安装副本。要停用，在仓库目录执行下面的命令。它只移除注册项，保留脚本、备份和已有会话。
+桌面端依赖可能随版本变动的本机接口。遇到客户端升级、日志异常、用户插入新输入、取消压缩或提交超时时，可能跳过操作或需要手动继续。原生压缩后的首次推理有时早于恢复。历史记录不能授权外部操作，续做前请核对写入回执。
+
+在仓库根目录运行以下命令可停用全部组件。只停用一端可追加 `--target cli` 或 `--target desktop`，另一端仍启用时保留共用原话恢复。停用后重开客户端或终端。已安装的脚本、备份和会话文件会保留。
 
 ```sh
 /usr/bin/python3 -I -B install.py disable
+/usr/bin/python3 -I -B install.py status
 ```
 
-在仓库目录运行 `/usr/bin/python3 -B -m unittest -q` 可执行[离线测试](VERIFICATION.md)，无需 agy 账号。
-
-相关项目 · [Context Anchor](https://github.com/Aice-Chen/agy-context-anchor) · [ACV Rehydrate](https://github.com/elvisc06/antigravity-context-viewer/pull/587)
+本项目是独立实现，参考了 [Antimetro 的空闲检查](https://github.com/izomondo/antimetro/blob/v1.5.5/src/ui.html#L2963-L3034)和[原生命令提交方式](https://github.com/izomondo/antimetro/blob/v1.5.5/src/main.rs#L1964-L2013)。另见 Antigravity 官方文档中的 [Hooks](https://antigravity.google/docs/hooks/)、[Sidecars](https://antigravity.google/docs/sidecars/) 和 [压缩命令](https://antigravity.google/docs/commands/compact/)。

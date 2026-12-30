@@ -7,6 +7,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import install
 
@@ -23,10 +24,10 @@ class InstallTests(unittest.TestCase):
         self.original = b'{"herdr":{"PreInvocation":[{"command":"example"}]}}'
         self.cfg.write_bytes(self.original)
 
-    def configure(self, action="enable"):
+    def configure(self, action="enable", target="both"):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            install.configure(self.root, action)
+            install.configure(self.root, action, target)
         return out.getvalue()
 
     def test_preserve_other_hooks_and_disable(self):
@@ -43,7 +44,9 @@ class InstallTests(unittest.TestCase):
         self.cfg.write_text(json.dumps(value))
         self.configure("disable")
         self.configure("disable")
-        self.assertEqual(json.loads(self.cfg.read_bytes()), dict(json.loads(self.original), later={}))
+        self.assertEqual(
+            json.loads(self.cfg.read_bytes()), dict(json.loads(self.original), later={})
+        )
         self.configure()
         self.assertEqual(self.original, self.backup.read_bytes())
 
@@ -53,23 +56,42 @@ class InstallTests(unittest.TestCase):
         command = shlex.split(group["PreInvocation"][0]["command"])
         # Same ID on two independent surfaces must not share content or dedup state.
         cid = "00000000-0000-4000-8000-000000000001"
-        for client, mine, other in (("antigravity", "DESK-Q", "CLI-Y"),
-                                    ("antigravity-cli", "CLI-Y", "DESK-Q")):
+        for client, mine, other in (
+            ("antigravity", "DESK-Q", "CLI-Y"),
+            ("antigravity-cli", "CLI-Y", "DESK-Q"),
+        ):
             folder = self.root.parent / client / "brain" / cid / ".system_generated" / "logs"
             folder.mkdir(parents=True)
             log = folder / "transcript.jsonl"
-            data = dict(hookEventName="PreInvocation", conversationId=cid,
-                        rootConversationId=cid, transcriptPath=str(log),
-                        invocationNum=0, initialNumSteps=3)
-            rows = [dict(step_index=i, type="USER_INPUT", source="USER_EXPLICIT",
-                         status="DONE", content=s)
-                    for i, s in enumerate([mine + " 做海报", "修订，取消印刷"])]
+            data = dict(
+                hookEventName="PreInvocation",
+                conversationId=cid,
+                rootConversationId=cid,
+                transcriptPath=str(log),
+                invocationNum=0,
+                initialNumSteps=3,
+            )
+            rows = [
+                dict(
+                    step_index=i,
+                    type="USER_INPUT",
+                    source="USER_EXPLICIT",
+                    status="DONE",
+                    content=s,
+                )
+                for i, s in enumerate([mine + " 做海报", "修订，取消印刷"])
+            ]
             rows.append(dict(step_index=2, type="CHECKPOINT", source="SYSTEM", status="DONE"))
             log.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
             def invoke():
-                result = subprocess.run(command, input=json.dumps(data).encode(),
-                                        capture_output=True, check=True, timeout=5)
+                result = subprocess.run(
+                    command,
+                    input=json.dumps(data).encode(),
+                    capture_output=True,
+                    check=True,
+                    timeout=5,
+                )
                 self.assertEqual(result.stderr, b"")
                 return json.loads(result.stdout)
 
@@ -99,3 +121,133 @@ class InstallTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.configure()
         self.assertEqual(self.cfg.read_bytes(), self.original)
+
+    def test_desktop_only_and_existing_sidecars(self):
+        rc = self.root.parent.parent / ".zshrc"
+        rc.write_bytes(b"untouched\n")
+        config = self.root / "config.json"
+        other = {"sidecars": {"other": {"enabled": True}}, "userSettings": {"sample": 7}}
+        config.write_bytes(install.encode(other))
+        self.configure(target="desktop")
+        data = json.loads(config.read_bytes())
+        self.assertTrue(data["sidecars"][install.DESKTOP]["enabled"])
+        self.assertEqual(data["sidecars"]["other"], {"enabled": True})
+        self.assertEqual(data["userSettings"], {"sample": 7})
+        self.assertEqual(rc.read_bytes(), b"untouched\n")
+        self.assertNotIn(install.CLI, json.loads(self.cfg.read_bytes()))
+        self.assertIn("Desktop registered: True", self.configure("status", "desktop"))
+        self.assertIn("heartbeat: False", self.configure("status", "desktop"))
+        self.assertIn("0 files changed", self.configure(target="desktop"))
+
+    def test_cli_only_does_not_touch_desktop_config(self):
+        home = self.root.parent.parent
+        rc = home / ".zshrc"
+        rc.write_bytes(b"# preexisting")
+        rc.chmod(0o640)
+        self.configure(target="cli")
+        self.configure(target="cli")
+        self.assertFalse((self.root / "config.json").exists())
+        self.assertEqual(rc.read_bytes().count(install.BLOCK), 1)
+        self.assertEqual(stat.S_IMODE(rc.stat().st_mode), 0o640)
+        rc.write_bytes(rc.read_bytes() + b"\n# added later\n")
+        self.configure("disable", "cli")
+        self.assertEqual(rc.read_bytes(), b"# preexisting\n# added later\n")
+
+    def test_selective_disable_and_reenable(self):
+        self.configure(target="desktop")
+        self.configure(target="cli")
+        config = self.root / "config.json"
+        data = json.loads(config.read_bytes())
+        data["sidecars"][install.DESKTOP]["projectId"] = "fixture"
+        config.write_bytes(install.encode(data))
+        self.configure("disable", "desktop")
+        self.assertFalse(json.loads(config.read_bytes())["sidecars"][install.DESKTOP]["enabled"])
+        self.assertEqual(
+            set(json.loads(self.cfg.read_bytes())), {"herdr", install.NAME, install.CLI}
+        )
+        self.configure(target="desktop")
+        self.assertEqual(json.loads(config.read_bytes()), data)
+        self.configure("disable", "cli")
+        self.assertEqual(
+            set(json.loads(self.cfg.read_bytes())), {"herdr", install.NAME, install.DESKTOP}
+        )
+        self.configure("disable")
+        self.assertEqual(json.loads(self.cfg.read_bytes()), json.loads(self.original))
+
+    def test_shared_hook_is_adopted_once(self):
+        self.dest.parent.mkdir()
+        self.dest.write_bytes(install.SOURCE.read_bytes())
+        prior = json.loads(self.original)
+        prior[install.NAME] = install.entry(self.dest, ("PreInvocation",))
+        self.cfg.write_bytes(install.encode(prior))
+        self.configure()
+        self.assertEqual(json.loads(self.cfg.read_bytes())[install.NAME], prior[install.NAME])
+
+    def test_foreign_sidecar_is_not_overwritten(self):
+        p = self.root / "sidecars" / install.DESKTOP / "sidecar.json"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(b'{"command":"something-else"}')
+        with self.assertRaises(SystemExit):
+            self.configure()
+        self.assertEqual(p.read_bytes(), b'{"command":"something-else"}')
+        self.assertEqual(self.cfg.read_bytes(), self.original)
+        self.assertFalse(self.dest.exists())
+
+    def test_rejects_edited_zsh_block(self):
+        rc = self.root.parent.parent / ".zshrc"
+        self.configure()
+        rc.write_bytes(rc.read_bytes().replace(b"source ", b"  source "))
+        before = self.cfg.read_bytes()
+        with self.assertRaises(SystemExit):
+            self.configure("disable")
+        self.assertEqual(self.cfg.read_bytes(), before)
+
+    def test_late_write_failure_restores_earlier_files(self):
+        original = install.write
+
+        def fail_at_last(p, data, mode):
+            if p == self.cfg:
+                raise OSError("simulated configuration write failure")
+            original(p, data, mode)
+
+        with patch.object(install, "write", side_effect=fail_at_last):
+            with self.assertRaises(OSError):
+                self.configure()
+        self.assertEqual(self.cfg.read_bytes(), self.original)
+        for p in [
+            self.root / "config.json",
+            self.dest,
+            self.root.parent.parent / ".zshrc",
+            self.root / "sidecars" / install.DESKTOP / "sidecar.json",
+        ]:
+            self.assertFalse(p.exists())
+
+    def test_status_on_empty_home_is_read_only(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name) / ".gemini/config"
+            with contextlib.redirect_stdout(io.StringIO()):
+                install.configure(root, "status")
+            self.assertFalse(root.exists())
+
+    def test_components_execute_without_live_conversation(self):
+        self.configure()
+        data = json.loads(self.cfg.read_bytes())
+        for key in (install.CLI, install.DESKTOP):
+            self.assertEqual(set(data[key]), set(install.EVENTS))
+            argv = shlex.split(data[key]["Stop"][0]["command"])
+            result = subprocess.check_output(
+                argv,
+                input=b"{}",
+                stderr=subprocess.PIPE,
+                env={"HOME": str(self.root.parent.parent)},
+                timeout=5,
+            )
+            self.assertEqual(json.loads(result), {})
+        spec = json.loads((self.root / "sidecars" / install.DESKTOP / "sidecar.json").read_bytes())
+        subprocess.run(
+            [spec["command"], *spec["args"]],
+            env={"HOME": str(self.root.parent.parent)},
+            timeout=5,
+            capture_output=True,
+            check=True,
+        )

@@ -9,3 +9,11 @@ __pycache__/
 hooks.json
 *.before.json
 *.previous
+.ruff_cache/
+**/runtime/
+**/before/
+.agy-desktop-b*
+.agy-handoff-b*
+config.json
+*.screen
+*.events
